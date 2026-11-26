@@ -24,7 +24,11 @@ public sealed record DesktopWindowInfo(
     int ZOrder,
     bool IsMinimized,
     bool IsForeground,
-    bool IsElevated);
+    bool IsElevated,
+    bool IsVisible = true,
+    bool IsCloaked = false,
+    bool IsSelfOwned = false,
+    bool IsToolWindow = false);
 
 public sealed record DesktopSnapshot(
     IReadOnlyList<MonitorWorkArea> Monitors,

@@ -1,7 +1,10 @@
+using System;
 using ClovePet.Avatar;
 using ClovePet.Core.Avatar;
 using ClovePet.Core.Geometry;
 using ClovePet.Core.Lifecycle;
+using ClovePet.Core.Perception;
+using ClovePet.Core.Power;
 using ClovePet.Core.Windowing;
 using ClovePet.Platform.Win32;
 using Godot;
@@ -10,12 +13,16 @@ namespace ClovePet;
 
 /// <summary>
 /// Godot 4.7 shell entry point: enforces single-instance execution, configures the tight-fit
-/// borderless transparent tool window, anchors the PixelArtAvatarAdapter, and updates per-pixel
-/// mouse click-through.
+/// borderless transparent tool window, wires Win32 event-driven desktop perception and
+/// three-tier dynamic power governance, anchors the PixelArtAvatarAdapter, and updates
+/// per-pixel mouse click-through.
 /// </summary>
 public partial class Main : Node2D
 {
     private NamedMutexSingleInstanceGuard? _singleInstanceGuard;
+    private Win32DesktopPlatform? _desktopPlatform;
+    private DesktopSnapshotService? _snapshotService;
+    private PowerGovernor? _powerGovernor;
     private PixelArtAvatarAdapter? _avatar;
     private TightFitWindowLayout _layout = new(
         TightFitWindowLayout.DefaultLogicalCanvasSize,
@@ -23,6 +30,7 @@ public partial class Main : Node2D
         pixelScale: 1);
     private nint _nativeWindowHandle;
     private bool? _lastClickThroughState;
+    private PetActivityState _activityState = PetActivityState.Idle;
 
     public override void _Ready()
     {
@@ -36,6 +44,12 @@ public partial class Main : Node2D
 
         ConfigureTightFitWindow();
 
+        _desktopPlatform = new Win32DesktopPlatform(_nativeWindowHandle);
+        _desktopPlatform.ApplyPowerTier(Core.Platform.PowerTier.Idle);
+        _snapshotService = new DesktopSnapshotService(_desktopPlatform);
+        _powerGovernor = new PowerGovernor(_desktopPlatform);
+        _powerGovernor.Update(_activityState, _snapshotService.CurrentSnapshot);
+
         _avatar = GetNode<PixelArtAvatarAdapter>("PixelArtAvatar");
         _avatar.ApplyIntent(new AvatarIntent(AvatarPose.Idle, AvatarFacing.Right, AvatarExpression.Neutral));
 
@@ -44,6 +58,13 @@ public partial class Main : Node2D
 
     public override void _Process(double delta)
     {
+        _desktopPlatform?.PumpEvents(delta);
+        if (_snapshotService is not null)
+        {
+            _snapshotService.Tick(TimeSpan.FromSeconds(delta));
+            _powerGovernor?.Update(_activityState, _snapshotService.CurrentSnapshot);
+        }
+
         if (_avatar is null || _nativeWindowHandle == 0)
         {
             return;
@@ -54,9 +75,12 @@ public partial class Main : Node2D
             return;
         }
 
-        var windowPos = DisplayServer.WindowGetPosition();
-        var windowSize = DisplayServer.WindowGetSize();
-        var windowBounds = new IntRect(windowPos.X, windowPos.Y, windowSize.X, windowSize.Y);
+        var windowBounds = _desktopPlatform?.GetPetWindowBounds()
+            ?? new IntRect(
+                DisplayServer.WindowGetPosition().X,
+                DisplayServer.WindowGetPosition().Y,
+                DisplayServer.WindowGetSize().X,
+                DisplayServer.WindowGetSize().Y);
 
         var localPoint = _layout.ScreenToLogicalCanvas(windowBounds, cursorScreenPos);
         var isOpaque = localPoint is not null && _avatar.IsPointOpaque(localPoint.Value);
@@ -65,12 +89,25 @@ public partial class Main : Node2D
         if (_lastClickThroughState != shouldClickThrough)
         {
             _lastClickThroughState = shouldClickThrough;
-            Win32WindowStyles.SetClickThrough(_nativeWindowHandle, shouldClickThrough);
+            if (_desktopPlatform is not null)
+            {
+                _desktopPlatform.SetPetWindowClickThrough(shouldClickThrough);
+            }
+            else
+            {
+                Win32WindowStyles.SetClickThrough(_nativeWindowHandle, shouldClickThrough);
+            }
         }
     }
 
     public override void _ExitTree()
     {
+        _snapshotService?.Dispose();
+        _snapshotService = null;
+
+        _desktopPlatform?.Dispose();
+        _desktopPlatform = null;
+
         _singleInstanceGuard?.Dispose();
         _singleInstanceGuard = null;
     }

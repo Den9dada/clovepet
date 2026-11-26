@@ -16,6 +16,8 @@ public interface IDesktopPlatform
 
     DesktopWindowInfo? FindWindow(nint handle);
 
+    bool TryGetWindowBounds(nint handle, out IntRect bounds);
+
     bool IsFullscreenAppActive();
 
     bool IsSessionLocked();
