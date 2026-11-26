@@ -13,6 +13,10 @@ public sealed record LocomotionConfig(
     double TerminalFallSpeed = 900.0,
     double SurfaceSnapEpsilon = 1.0,
     double MaxSubstepSeconds = 1.0 / 60.0,
+    double ClimbSpeed = 100.0,
+    double PounceSpeed = 520.0,
+    double EdgeAttachTolerance = 24.0,
+    double PounceArrivalTolerance = 8.0,
     double ThrowVelocityWindowSeconds = 0.12,
     double MaxThrowSpeed = 1600.0,
     double MinThrowSpeed = 120.0,
@@ -43,6 +47,7 @@ public sealed class PetLocomotionEngine
     private AvatarFacing _facing = AvatarFacing.Right;
     private AvatarExpression _expression = AvatarExpression.Neutral;
     private SurfaceSupport? _currentSupport;
+    private IntPoint? _pounceTarget;
     private double _grabOffsetX;
     private double _grabOffsetY;
     private double _swayDegrees;
@@ -103,9 +108,11 @@ public sealed class PetLocomotionEngine
     public SurfaceSupport? CurrentSupport => _currentSupport;
 
     public nint AttachedWindowHandle =>
-        _currentSupport is { Kind: SurfaceSupportKind.WindowTop, WindowHandle: not 0 } support
+        _currentSupport is { IsWindow: true } support
             ? support.WindowHandle
             : 0;
+
+    public IntPoint? PounceTarget => _pounceTarget;
 
     public double DangleSwayDegrees => _swayDegrees;
 
@@ -113,6 +120,7 @@ public sealed class PetLocomotionEngine
         MapPose(_state),
         _facing,
         _expression,
+        LookTarget: _state == LocomotionState.Pounce ? _pounceTarget : null,
         SwayDegrees: _state == LocomotionState.Grabbed ? _swayDegrees : 0.0);
 
     public PetActivityState ActivityState => _state switch
@@ -121,16 +129,19 @@ public sealed class PetLocomotionEngine
         or LocomotionState.Run
         or LocomotionState.Jump
         or LocomotionState.Fall
+        or LocomotionState.ClimbWall
+        or LocomotionState.Pounce
+        or LocomotionState.Glide
         or LocomotionState.Grabbed
         or LocomotionState.Thrown => PetActivityState.Active,
         _ => PetActivityState.Idle,
     };
 
-    public bool IsGrounded => _state is not (
-        LocomotionState.Jump
-        or LocomotionState.Fall
-        or LocomotionState.Grabbed
-        or LocomotionState.Thrown);
+    public bool IsGrounded => _state is LocomotionState.Idle
+        or LocomotionState.Walk
+        or LocomotionState.Run
+        or LocomotionState.Sit
+        or LocomotionState.Lie;
 
     public void SetIdle()
     {
@@ -226,9 +237,160 @@ public sealed class PetLocomotionEngine
         return true;
     }
 
+    public bool StartClimbWall(
+        DesktopSnapshot snapshot,
+        double verticalDirection = -1.0,
+        nint? targetWindowHandle = null,
+        SurfaceSupportKind? preferredEdge = null)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+
+        SurfaceSupport edge;
+        if (targetWindowHandle is { } handle && handle != 0)
+        {
+            if (preferredEdge is SurfaceSupportKind.WindowLeftEdge or SurfaceSupportKind.WindowRightEdge)
+            {
+                if (!_surfaceResolver.TryFindWindowEdgeByHandle(snapshot, handle, preferredEdge.Value, out edge))
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                if (!_surfaceResolver.TryFindWindowEdgeByHandle(snapshot, handle, SurfaceSupportKind.WindowLeftEdge, out var leftEdge)
+                    || !_surfaceResolver.TryFindWindowEdgeByHandle(snapshot, handle, SurfaceSupportKind.WindowRightEdge, out var rightEdge))
+                {
+                    return false;
+                }
+
+                edge = Math.Abs(_positionX - leftEdge.EdgeX) <= Math.Abs(_positionX - rightEdge.EdgeX)
+                    ? leftEdge
+                    : rightEdge;
+            }
+        }
+        else if (!_surfaceResolver.TryFindNearestVerticalEdge(
+                     snapshot,
+                     _positionX,
+                     _positionY,
+                     _config.EdgeAttachTolerance,
+                     out edge))
+        {
+            return false;
+        }
+
+        _currentSupport = edge;
+        _pounceTarget = null;
+        _positionX = edge.EdgeX;
+        _positionY = Math.Clamp(_positionY, edge.Top, edge.Bottom);
+        _facing = edge.Kind == SurfaceSupportKind.WindowLeftEdge
+            ? AvatarFacing.Right
+            : AvatarFacing.Left;
+        _velocityX = 0;
+        _velocityY = verticalDirection > 0 ? _config.ClimbSpeed : -_config.ClimbSpeed;
+        _state = LocomotionState.ClimbWall;
+        return true;
+    }
+
+    public bool StartHang(
+        DesktopSnapshot snapshot,
+        nint? targetWindowHandle = null,
+        SurfaceSupportKind? preferredEdge = null)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+
+        SurfaceSupport edge;
+        if (targetWindowHandle is { } handle && handle != 0)
+        {
+            if (preferredEdge is { } kind && kind != SurfaceSupportKind.MonitorWorkArea)
+            {
+                if (!_surfaceResolver.TryFindWindowEdgeByHandle(snapshot, handle, kind, out edge))
+                {
+                    return false;
+                }
+            }
+            else if (!TryPickClosestWindowEdge(snapshot, handle, out edge))
+            {
+                return false;
+            }
+        }
+        else if (!_surfaceResolver.TryFindNearestHangEdge(
+                     snapshot,
+                     _positionX,
+                     _positionY,
+                     _config.EdgeAttachTolerance,
+                     out edge))
+        {
+            return false;
+        }
+
+        _currentSupport = edge;
+        _pounceTarget = null;
+        if (edge.IsVerticalEdge)
+        {
+            _positionX = edge.EdgeX;
+            _positionY = Math.Clamp(_positionY, edge.Top, edge.Bottom);
+            _facing = edge.Kind == SurfaceSupportKind.WindowLeftEdge
+                ? AvatarFacing.Right
+                : AvatarFacing.Left;
+        }
+        else
+        {
+            _positionX = Math.Clamp(_positionX, edge.Left, edge.Right);
+            _positionY = edge.Y;
+        }
+
+        _velocityX = 0;
+        _velocityY = 0;
+        _state = LocomotionState.Hang;
+        return true;
+    }
+
+    public void ReleaseEdge()
+    {
+        if (_state is LocomotionState.ClimbWall or LocomotionState.Hang)
+        {
+            BeginFall();
+        }
+    }
+
+    public bool PounceTo(IntPoint target, double? speed = null)
+    {
+        var dx = target.X - _positionX;
+        var dy = target.Y - _positionY;
+        var distance = double.Hypot(dx, dy);
+
+        if (dx > 0)
+        {
+            _facing = AvatarFacing.Right;
+        }
+        else if (dx < 0)
+        {
+            _facing = AvatarFacing.Left;
+        }
+
+        var pounceSpeed = speed is > 0 ? speed.Value : _config.PounceSpeed;
+        _pounceTarget = target;
+        _currentSupport = null;
+        _state = LocomotionState.Pounce;
+
+        if (distance <= _config.PounceArrivalTolerance)
+        {
+            _velocityX = 0;
+            _velocityY = 0;
+        }
+        else
+        {
+            _velocityX = (dx / distance) * pounceSpeed;
+            _velocityY = (dy / distance) * pounceSpeed;
+        }
+
+        return true;
+    }
+
     public void BeginGrab(IntPoint cursorScreenPosition, double timestampSeconds)
     {
         _currentSupport = null;
+        _pounceTarget = null;
         _velocityX = 0;
         _velocityY = 0;
         _grabOffsetX = _positionX - cursorScreenPosition.X;
@@ -321,6 +483,7 @@ public sealed class PetLocomotionEngine
         _grabMovedSinceLastStep = false;
         _grabSamples.Clear();
         _currentSupport = null;
+        _pounceTarget = null;
         _state = LocomotionState.Idle;
     }
 
@@ -361,10 +524,101 @@ public sealed class PetLocomotionEngine
         {
             StepGrounded(dt, snapshot);
         }
+        else if (_state == LocomotionState.ClimbWall)
+        {
+            StepClimbWall(dt, snapshot);
+        }
+        else if (_state == LocomotionState.Hang)
+        {
+            StepHang(dt, snapshot);
+        }
+        else if (_state == LocomotionState.Pounce)
+        {
+            StepPounce(dt, snapshot);
+        }
         else
         {
             StepAirborne(dt, snapshot);
         }
+    }
+
+    private void StepPounce(double dt, DesktopSnapshot snapshot)
+    {
+        if (_pounceTarget is not { } target)
+        {
+            BeginFall();
+            StepAirborne(dt, snapshot);
+            return;
+        }
+
+        var previousY = _positionY;
+        var dx = target.X - _positionX;
+        var dy = target.Y - _positionY;
+        var remainingDistance = double.Hypot(dx, dy);
+        var stepSpeed = double.Hypot(_velocityX, _velocityY);
+        var stepDistance = stepSpeed * dt;
+
+        if (remainingDistance <= stepDistance + _config.PounceArrivalTolerance)
+        {
+            var arrivedX = (double)target.X;
+            if (_surfaceResolver.TryGetHorizontalBounds(snapshot, out var minX, out var maxX))
+            {
+                arrivedX = Math.Clamp(arrivedX, minX, maxX);
+            }
+
+            _positionX = arrivedX;
+            _positionY = target.Y;
+            _pounceTarget = null;
+            _velocityX = 0;
+            _velocityY = 0;
+
+            if (_surfaceResolver.TryFindLandingSurface(
+                    snapshot,
+                    _positionX,
+                    _positionY,
+                    _positionY,
+                    _config.SurfaceSnapEpsilon,
+                    out var landingSurface))
+            {
+                _positionY = landingSurface.Y;
+                _currentSupport = landingSurface;
+                _state = LocomotionState.Idle;
+                return;
+            }
+
+            BeginFall();
+            return;
+        }
+
+        var nextX = _positionX + (_velocityX * dt);
+        var nextY = _positionY + (_velocityY * dt);
+
+        if (_surfaceResolver.TryGetHorizontalBounds(snapshot, out var boundMinX, out var boundMaxX))
+        {
+            nextX = Math.Clamp(nextX, boundMinX, boundMaxX);
+        }
+
+        _positionX = nextX;
+
+        if (_velocityY > 0
+            && _surfaceResolver.TryFindLandingSurface(
+                snapshot,
+                _positionX,
+                previousY,
+                nextY,
+                _config.SurfaceSnapEpsilon,
+                out var impactSurface))
+        {
+            _positionY = impactSurface.Y;
+            _pounceTarget = null;
+            _velocityX = 0;
+            _velocityY = 0;
+            _currentSupport = impactSurface;
+            _state = LocomotionState.Idle;
+            return;
+        }
+
+        _positionY = nextY;
     }
 
     private void StepThrown(double dt, DesktopSnapshot snapshot)
@@ -447,6 +701,138 @@ public sealed class PetLocomotionEngine
         }
 
         _positionY = nextY;
+    }
+
+    private void StepHang(double dt, DesktopSnapshot snapshot)
+    {
+        if (_currentSupport is not { IsWindow: true, WindowHandle: not 0 } edgeSupport)
+        {
+            BeginFall();
+            StepAirborne(dt, snapshot);
+            return;
+        }
+
+        if (!_surfaceResolver.TryFindWindowEdgeByHandle(
+                snapshot,
+                edgeSupport.WindowHandle,
+                edgeSupport.Kind,
+                out var updatedEdge))
+        {
+            BeginFall();
+            StepAirborne(dt, snapshot);
+            return;
+        }
+
+        _currentSupport = updatedEdge;
+        if (updatedEdge.IsVerticalEdge)
+        {
+            var windowDeltaY = updatedEdge.Top - edgeSupport.Top;
+            _positionX = updatedEdge.EdgeX;
+            _positionY = Math.Clamp(_positionY + windowDeltaY, updatedEdge.Top, updatedEdge.Bottom);
+        }
+        else
+        {
+            var windowDeltaX = updatedEdge.Left - edgeSupport.Left;
+            _positionX = Math.Clamp(_positionX + windowDeltaX, updatedEdge.Left, updatedEdge.Right);
+            _positionY = updatedEdge.Y;
+        }
+    }
+
+    private bool TryPickClosestWindowEdge(DesktopSnapshot snapshot, nint windowHandle, out SurfaceSupport bestEdge)
+    {
+        ReadOnlySpan<SurfaceSupportKind> candidates =
+        [
+            SurfaceSupportKind.WindowLeftEdge,
+            SurfaceSupportKind.WindowRightEdge,
+            SurfaceSupportKind.WindowTop,
+            SurfaceSupportKind.WindowBottomEdge,
+        ];
+
+        SurfaceSupport? best = null;
+        var bestDist = double.MaxValue;
+        foreach (var kind in candidates)
+        {
+            if (!_surfaceResolver.TryFindWindowEdgeByHandle(snapshot, windowHandle, kind, out var candidate))
+            {
+                bestEdge = default!;
+                return false;
+            }
+
+            var dist = candidate.IsVerticalEdge
+                ? double.Hypot(_positionX - candidate.EdgeX, _positionY - Math.Clamp(_positionY, candidate.Top, candidate.Bottom))
+                : double.Hypot(_positionX - Math.Clamp(_positionX, candidate.Left, candidate.Right), _positionY - candidate.Y);
+
+            if (dist < bestDist)
+            {
+                bestDist = dist;
+                best = candidate;
+            }
+        }
+
+        if (best is not null)
+        {
+            bestEdge = best;
+            return true;
+        }
+
+        bestEdge = default!;
+        return false;
+    }
+
+    private void StepClimbWall(double dt, DesktopSnapshot snapshot)
+    {
+        if (_currentSupport is not { IsVerticalEdge: true, WindowHandle: not 0 } edgeSupport)
+        {
+            BeginFall();
+            StepAirborne(dt, snapshot);
+            return;
+        }
+
+        if (!_surfaceResolver.TryFindWindowEdgeByHandle(
+                snapshot,
+                edgeSupport.WindowHandle,
+                edgeSupport.Kind,
+                out var updatedEdge))
+        {
+            BeginFall();
+            StepAirborne(dt, snapshot);
+            return;
+        }
+
+        var windowDeltaY = updatedEdge.Top - edgeSupport.Top;
+        _currentSupport = updatedEdge;
+        _positionX = updatedEdge.EdgeX;
+        _positionY += windowDeltaY + (_velocityY * dt);
+
+        if (_velocityY < 0 && _positionY <= updatedEdge.Top)
+        {
+            if (_surfaceResolver.TryFindWindowEdgeByHandle(
+                    snapshot,
+                    updatedEdge.WindowHandle,
+                    SurfaceSupportKind.WindowTop,
+                    out var topSupport))
+            {
+                _currentSupport = topSupport;
+                _positionX = Math.Clamp(_positionX, topSupport.Left, topSupport.Right);
+                _positionY = topSupport.Y;
+                _velocityX = 0;
+                _velocityY = 0;
+                _state = LocomotionState.Idle;
+                return;
+            }
+
+            BeginFall();
+            return;
+        }
+
+        if (_velocityY > 0 && _positionY >= updatedEdge.Bottom)
+        {
+            _positionY = updatedEdge.Bottom;
+            BeginFall();
+            return;
+        }
+
+        _positionY = Math.Clamp(_positionY, updatedEdge.Top, updatedEdge.Bottom);
     }
 
     private void StepGrabbed(double dt)
@@ -676,6 +1062,7 @@ public sealed class PetLocomotionEngine
     private void BeginFall()
     {
         _currentSupport = null;
+        _pounceTarget = null;
         _state = LocomotionState.Fall;
         if (_velocityY < 0)
         {
@@ -692,6 +1079,10 @@ public sealed class PetLocomotionEngine
         LocomotionState.Lie => AvatarPose.Lie,
         LocomotionState.Jump => AvatarPose.Jump,
         LocomotionState.Fall => AvatarPose.Fall,
+        LocomotionState.ClimbWall => AvatarPose.ClimbWall,
+        LocomotionState.Hang => AvatarPose.Hang,
+        LocomotionState.Pounce => AvatarPose.Pounce,
+        LocomotionState.Glide => AvatarPose.Glide,
         LocomotionState.Grabbed => AvatarPose.Grabbed,
         LocomotionState.Thrown => AvatarPose.Thrown,
         _ => AvatarPose.Idle,

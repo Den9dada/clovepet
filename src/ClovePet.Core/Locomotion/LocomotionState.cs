@@ -2,8 +2,8 @@ namespace ClovePet.Core.Locomotion;
 
 /// <summary>
 /// Physical locomotion states for the Pet.
-/// V1 surface states are defined here; T5 (ClimbWall, Hang, Pounce, Glide)
-/// and T6 (Grabbed, Thrown) extend this enum cleanly.
+/// T5 adds window-edge ClimbWall, Hang, directional Pounce, and reserved Glide (for V1.1);
+/// T6 (Grabbed, Thrown) extends this enum cleanly.
 /// </summary>
 public enum LocomotionState
 {
@@ -14,6 +14,10 @@ public enum LocomotionState
     Lie,
     Jump,
     Fall,
+    ClimbWall,
+    Hang,
+    Pounce,
+    Glide,
     Grabbed,
     Thrown,
 }

@@ -177,20 +177,45 @@ public partial class PixelArtAvatarAdapter : Node2D, IAvatarAdapter
         var yOffset = intent.Pose switch
         {
             AvatarPose.Sit or AvatarPose.Lie or AvatarPose.Sleep => 4,
-            AvatarPose.Jump => -4,
+            AvatarPose.Jump or AvatarPose.Pounce => -4,
+            AvatarPose.Hang => 3,
+            _ => 0,
+        };
+
+        var xOffset = intent.Pose switch
+        {
+            AvatarPose.ClimbWall => 3,
+            AvatarPose.Pounce => 4,
             _ => 0,
         };
 
         // Torso (resting on bottom row y = 63 when yOffset == 0)
-        FillRect(img, 20, 38 + yOffset, 24, 22 - Math.Max(0, yOffset), fur);
-        FillRect(img, 20, 52 + yOffset, 24, Math.Max(2, 8 - Math.Max(0, yOffset)), furShade);
-        DrawRectOutline(img, 19, 37 + yOffset, 26, 24 - Math.Max(0, yOffset), outline);
+        FillRect(img, 20 + xOffset, 38 + yOffset, 24, 22 - Math.Max(0, yOffset), fur);
+        FillRect(img, 20 + xOffset, 52 + yOffset, 24, Math.Max(2, 8 - Math.Max(0, yOffset)), furShade);
+        DrawRectOutline(img, 19 + xOffset, 37 + yOffset, 26, 24 - Math.Max(0, yOffset), outline);
 
-        // Paws anchored cleanly to bottom row (y = 60..63)
-        FillRect(img, 22, 59, 6, 4, fur);
-        FillRect(img, 36, 59, 6, 4, fur);
-        DrawRectOutline(img, 21, 58, 8, 6, outline);
-        DrawRectOutline(img, 35, 58, 8, 6, outline);
+        // Paws anchored cleanly to bottom row (y = 60..63) or gripping edge during ClimbWall/Hang
+        if (intent.Pose == AvatarPose.ClimbWall)
+        {
+            FillRect(img, 42 + xOffset, 34, 6, 5, fur);
+            FillRect(img, 42 + xOffset, 48, 6, 5, fur);
+            DrawRectOutline(img, 41 + xOffset, 33, 8, 7, outline);
+            DrawRectOutline(img, 41 + xOffset, 47, 8, 7, outline);
+        }
+        else if (intent.Pose == AvatarPose.Hang)
+        {
+            FillRect(img, 22, 14 + yOffset, 6, 5, fur);
+            FillRect(img, 36, 14 + yOffset, 6, 5, fur);
+            DrawRectOutline(img, 21, 13 + yOffset, 8, 7, outline);
+            DrawRectOutline(img, 35, 13 + yOffset, 8, 7, outline);
+        }
+        else
+        {
+            FillRect(img, 22 + xOffset, 59, 6, 4, fur);
+            FillRect(img, 36 + xOffset, 59, 6, 4, fur);
+            DrawRectOutline(img, 21 + xOffset, 58, 8, 6, outline);
+            DrawRectOutline(img, 35 + xOffset, 58, 8, 6, outline);
+        }
 
         // Tail
         FillRect(img, 13, 44 + yOffset, 6, 4, furShade);

@@ -124,11 +124,18 @@ public sealed class DesktopSurfaceResolver
         return false;
     }
 
-    public bool TryFindWindowTopByHandle(DesktopSnapshot snapshot, nint windowHandle, out SurfaceSupport support)
+    public bool TryFindWindowTopByHandle(DesktopSnapshot snapshot, nint windowHandle, out SurfaceSupport support) =>
+        TryFindWindowEdgeByHandle(snapshot, windowHandle, SurfaceSupportKind.WindowTop, out support);
+
+    public bool TryFindWindowEdgeByHandle(
+        DesktopSnapshot snapshot,
+        nint windowHandle,
+        SurfaceSupportKind edgeKind,
+        out SurfaceSupport support)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
 
-        if (windowHandle == 0)
+        if (windowHandle == 0 || edgeKind == SurfaceSupportKind.MonitorWorkArea)
         {
             support = default!;
             return false;
@@ -138,9 +145,129 @@ public sealed class DesktopSurfaceResolver
         {
             if (window.Handle == windowHandle && DesktopSnapshotService.IsEligibleWindow(window))
             {
-                support = CreateWindowSupport(window);
+                support = CreateWindowEdgeSupport(window, edgeKind);
                 return true;
             }
+        }
+
+        support = default!;
+        return false;
+    }
+
+    public bool TryFindNearestVerticalEdge(
+        DesktopSnapshot snapshot,
+        double x,
+        double y,
+        double maxHorizontalDistance,
+        out SurfaceSupport support)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+
+        SurfaceSupport? best = null;
+        var bestDistance = double.MaxValue;
+        var bestZOrder = int.MaxValue;
+
+        foreach (var window in snapshot.Windows)
+        {
+            if (!DesktopSnapshotService.IsEligibleWindow(window))
+            {
+                continue;
+            }
+
+            var bounds = window.Bounds;
+            if (y < bounds.Top - maxHorizontalDistance || y > bounds.Bottom + maxHorizontalDistance)
+            {
+                continue;
+            }
+
+            var leftDist = Math.Abs(x - bounds.Left);
+            if (leftDist <= maxHorizontalDistance
+                && (leftDist < bestDistance || (leftDist == bestDistance && window.ZOrder < bestZOrder)))
+            {
+                best = CreateWindowEdgeSupport(window, SurfaceSupportKind.WindowLeftEdge);
+                bestDistance = leftDist;
+                bestZOrder = window.ZOrder;
+            }
+
+            var rightDist = Math.Abs(x - bounds.Right);
+            if (rightDist <= maxHorizontalDistance
+                && (rightDist < bestDistance || (rightDist == bestDistance && window.ZOrder < bestZOrder)))
+            {
+                best = CreateWindowEdgeSupport(window, SurfaceSupportKind.WindowRightEdge);
+                bestDistance = rightDist;
+                bestZOrder = window.ZOrder;
+            }
+        }
+
+        if (best is not null)
+        {
+            support = best;
+            return true;
+        }
+
+        support = default!;
+        return false;
+    }
+
+    public bool TryFindNearestHangEdge(
+        DesktopSnapshot snapshot,
+        double x,
+        double y,
+        double maxDistance,
+        out SurfaceSupport support)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+
+        SurfaceSupport? best = null;
+        var bestDistance = double.MaxValue;
+        var bestZOrder = int.MaxValue;
+
+        foreach (var window in snapshot.Windows)
+        {
+            if (!DesktopSnapshotService.IsEligibleWindow(window))
+            {
+                continue;
+            }
+
+            var bounds = window.Bounds;
+            ConsiderEdge(
+                window,
+                SurfaceSupportKind.WindowLeftEdge,
+                DistanceToVerticalSegment(x, y, bounds.Left, bounds.Top, bounds.Bottom),
+                maxDistance,
+                ref best,
+                ref bestDistance,
+                ref bestZOrder);
+            ConsiderEdge(
+                window,
+                SurfaceSupportKind.WindowRightEdge,
+                DistanceToVerticalSegment(x, y, bounds.Right, bounds.Top, bounds.Bottom),
+                maxDistance,
+                ref best,
+                ref bestDistance,
+                ref bestZOrder);
+            ConsiderEdge(
+                window,
+                SurfaceSupportKind.WindowTop,
+                DistanceToHorizontalSegment(x, y, bounds.Top, bounds.Left, bounds.Right),
+                maxDistance,
+                ref best,
+                ref bestDistance,
+                ref bestZOrder);
+            ConsiderEdge(
+                window,
+                SurfaceSupportKind.WindowBottomEdge,
+                DistanceToHorizontalSegment(x, y, bounds.Bottom, bounds.Left, bounds.Right),
+                maxDistance,
+                ref best,
+                ref bestDistance,
+                ref bestZOrder);
+        }
+
+        if (best is not null)
+        {
+            support = best;
+            return true;
         }
 
         support = default!;
@@ -217,11 +344,46 @@ public sealed class DesktopSurfaceResolver
             MonitorDeviceId: monitor.DeviceId);
 
     private static SurfaceSupport CreateWindowSupport(DesktopWindowInfo window) =>
+        CreateWindowEdgeSupport(window, SurfaceSupportKind.WindowTop);
+
+    private static SurfaceSupport CreateWindowEdgeSupport(DesktopWindowInfo window, SurfaceSupportKind kind) =>
         new(
-            Kind: SurfaceSupportKind.WindowTop,
+            Kind: kind,
             Left: window.Bounds.Left,
             Right: window.Bounds.Right,
-            Y: window.Bounds.Top,
+            Y: kind == SurfaceSupportKind.WindowBottomEdge ? window.Bounds.Bottom : window.Bounds.Top,
             WindowHandle: window.Handle,
-            MonitorDeviceId: null);
+            MonitorDeviceId: null,
+            Top: window.Bounds.Top,
+            Bottom: window.Bounds.Bottom);
+
+    private static void ConsiderEdge(
+        DesktopWindowInfo window,
+        SurfaceSupportKind kind,
+        double distance,
+        double maxDistance,
+        ref SurfaceSupport? best,
+        ref double bestDistance,
+        ref int bestZOrder)
+    {
+        if (distance <= maxDistance
+            && (distance < bestDistance || (distance == bestDistance && window.ZOrder < bestZOrder)))
+        {
+            best = CreateWindowEdgeSupport(window, kind);
+            bestDistance = distance;
+            bestZOrder = window.ZOrder;
+        }
+    }
+
+    private static double DistanceToVerticalSegment(double x, double y, double segX, double segTop, double segBottom)
+    {
+        var clampedY = Math.Clamp(y, segTop, segBottom);
+        return double.Hypot(x - segX, y - clampedY);
+    }
+
+    private static double DistanceToHorizontalSegment(double x, double y, double segY, double segLeft, double segRight)
+    {
+        var clampedX = Math.Clamp(x, segLeft, segRight);
+        return double.Hypot(x - clampedX, y - segY);
+    }
 }
