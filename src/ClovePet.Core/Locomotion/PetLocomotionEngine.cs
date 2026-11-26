@@ -16,7 +16,16 @@ public sealed record LocomotionConfig(
     double ClimbSpeed = 100.0,
     double PounceSpeed = 520.0,
     double EdgeAttachTolerance = 24.0,
-    double PounceArrivalTolerance = 8.0);
+    double PounceArrivalTolerance = 8.0,
+    double ThrowVelocityWindowSeconds = 0.12,
+    double MaxThrowSpeed = 1600.0,
+    double MinThrowSpeed = 120.0,
+    double ThrowAirDrag = 0.35,
+    double ThrowRestitution = 0.45,
+    double MaxDangleSwayDegrees = 32.0,
+    double DangleSwaySpringStiffness = 38.0,
+    double DangleSwayDamping = 6.5,
+    double DangleSwayVelocityScale = 0.035);
 
 /// <summary>
 /// Deterministic virtual-desktop surface locomotion engine for the Pet.
@@ -25,8 +34,11 @@ public sealed record LocomotionConfig(
 /// </summary>
 public sealed class PetLocomotionEngine
 {
+    private readonly record struct CursorSample(IntPoint Position, double TimestampSeconds);
+
     private readonly DesktopSurfaceResolver _surfaceResolver;
     private readonly LocomotionConfig _config;
+    private readonly List<CursorSample> _grabSamples = [];
     private LocomotionState _state = LocomotionState.Idle;
     private double _positionX;
     private double _positionY;
@@ -36,6 +48,12 @@ public sealed class PetLocomotionEngine
     private AvatarExpression _expression = AvatarExpression.Neutral;
     private SurfaceSupport? _currentSupport;
     private IntPoint? _pounceTarget;
+    private double _grabOffsetX;
+    private double _grabOffsetY;
+    private double _swayDegrees;
+    private double _swayAngularVelocity;
+    private double _targetSwayDegrees;
+    private bool _grabMovedSinceLastStep;
 
     public PetLocomotionEngine(
         IntPoint initialAnchor,
@@ -96,11 +114,14 @@ public sealed class PetLocomotionEngine
 
     public IntPoint? PounceTarget => _pounceTarget;
 
+    public double DangleSwayDegrees => _swayDegrees;
+
     public AvatarIntent CurrentAvatarIntent => new(
         MapPose(_state),
         _facing,
         _expression,
-        _state == LocomotionState.Pounce ? _pounceTarget : null);
+        LookTarget: _state == LocomotionState.Pounce ? _pounceTarget : null,
+        SwayDegrees: _state == LocomotionState.Grabbed ? _swayDegrees : 0.0);
 
     public PetActivityState ActivityState => _state switch
     {
@@ -110,7 +131,9 @@ public sealed class PetLocomotionEngine
         or LocomotionState.Fall
         or LocomotionState.ClimbWall
         or LocomotionState.Pounce
-        or LocomotionState.Glide => PetActivityState.Active,
+        or LocomotionState.Glide
+        or LocomotionState.Grabbed
+        or LocomotionState.Thrown => PetActivityState.Active,
         _ => PetActivityState.Idle,
     };
 
@@ -364,12 +387,101 @@ public sealed class PetLocomotionEngine
         return true;
     }
 
+    public void BeginGrab(IntPoint cursorScreenPosition, double timestampSeconds)
+    {
+        _currentSupport = null;
+        _pounceTarget = null;
+        _velocityX = 0;
+        _velocityY = 0;
+        _grabOffsetX = _positionX - cursorScreenPosition.X;
+        _grabOffsetY = _positionY - cursorScreenPosition.Y;
+        _swayDegrees = 0;
+        _swayAngularVelocity = 0;
+        _targetSwayDegrees = 0;
+        _grabMovedSinceLastStep = false;
+        _grabSamples.Clear();
+        _grabSamples.Add(new CursorSample(cursorScreenPosition, timestampSeconds));
+        _state = LocomotionState.Grabbed;
+    }
+
+    public void UpdateGrab(IntPoint cursorScreenPosition, double timestampSeconds)
+    {
+        if (_state != LocomotionState.Grabbed)
+        {
+            return;
+        }
+
+        if (_grabSamples.Count > 0)
+        {
+            var previous = _grabSamples[^1];
+            var dt = timestampSeconds - previous.TimestampSeconds;
+            if (dt > 1e-6)
+            {
+                var instVx = (cursorScreenPosition.X - previous.Position.X) / dt;
+                _targetSwayDegrees = Math.Clamp(
+                    instVx * _config.DangleSwayVelocityScale,
+                    -_config.MaxDangleSwayDegrees,
+                    _config.MaxDangleSwayDegrees);
+                _grabMovedSinceLastStep = Math.Abs(instVx) > 1.0;
+
+                // Blend immediately so callers observing sway after UpdateGrab see smooth response.
+                IntegrateSway(Math.Min(dt, _config.MaxSubstepSeconds), _targetSwayDegrees);
+            }
+        }
+
+        _positionX = cursorScreenPosition.X + _grabOffsetX;
+        _positionY = cursorScreenPosition.Y + _grabOffsetY;
+
+        _grabSamples.Add(new CursorSample(cursorScreenPosition, timestampSeconds));
+        PruneGrabSamples(timestampSeconds);
+    }
+
+    public void ReleaseGrab(double timestampSeconds)
+    {
+        if (_state != LocomotionState.Grabbed)
+        {
+            return;
+        }
+
+        PruneGrabSamples(timestampSeconds);
+        var (vx, vy) = ComputeClampedFlickVelocity(timestampSeconds);
+
+        _grabSamples.Clear();
+        _swayDegrees = 0;
+        _swayAngularVelocity = 0;
+        _targetSwayDegrees = 0;
+        _grabMovedSinceLastStep = false;
+
+        var speed = Math.Sqrt((vx * vx) + (vy * vy));
+        if (speed < _config.MinThrowSpeed)
+        {
+            _velocityX = vx;
+            _velocityY = Math.Max(0, vy);
+            _state = LocomotionState.Fall;
+            return;
+        }
+
+        _velocityX = vx;
+        _velocityY = vy;
+        if (Math.Abs(vx) > 1e-3)
+        {
+            _facing = vx > 0 ? AvatarFacing.Right : AvatarFacing.Left;
+        }
+
+        _state = LocomotionState.Thrown;
+    }
+
     public void TeleportTo(IntPoint anchorPosition)
     {
         _positionX = anchorPosition.X;
         _positionY = anchorPosition.Y;
         _velocityX = 0;
         _velocityY = 0;
+        _swayDegrees = 0;
+        _swayAngularVelocity = 0;
+        _targetSwayDegrees = 0;
+        _grabMovedSinceLastStep = false;
+        _grabSamples.Clear();
         _currentSupport = null;
         _pounceTarget = null;
         _state = LocomotionState.Idle;
@@ -396,6 +508,18 @@ public sealed class PetLocomotionEngine
 
     private void StepSingle(double dt, DesktopSnapshot snapshot)
     {
+        if (_state == LocomotionState.Grabbed)
+        {
+            StepGrabbed(dt);
+            return;
+        }
+
+        if (_state == LocomotionState.Thrown)
+        {
+            StepThrown(dt, snapshot);
+            return;
+        }
+
         if (IsGrounded)
         {
             StepGrounded(dt, snapshot);
@@ -492,6 +616,88 @@ public sealed class PetLocomotionEngine
             _currentSupport = impactSurface;
             _state = LocomotionState.Idle;
             return;
+        }
+
+        _positionY = nextY;
+    }
+
+    private void StepThrown(double dt, DesktopSnapshot snapshot)
+    {
+        var previousY = _positionY;
+
+        if (_config.ThrowAirDrag > 0)
+        {
+            _velocityX *= Math.Exp(-_config.ThrowAirDrag * dt);
+        }
+
+        _velocityY = Math.Min(_velocityY + (_config.Gravity * dt), _config.TerminalFallSpeed);
+
+        var nextX = _positionX + (_velocityX * dt);
+        var nextY = _positionY + (_velocityY * dt);
+
+        var hasVirtualBounds = _surfaceResolver.TryGetVirtualDesktopBounds(snapshot, out var virtualBounds);
+        if (hasVirtualBounds)
+        {
+            var restitution = Math.Clamp(_config.ThrowRestitution, 0.0, 1.0);
+            if (nextX < virtualBounds.Left)
+            {
+                nextX = virtualBounds.Left;
+                _velocityX = Math.Abs(_velocityX) * restitution;
+            }
+            else if (nextX > virtualBounds.Right)
+            {
+                nextX = virtualBounds.Right;
+                _velocityX = -Math.Abs(_velocityX) * restitution;
+            }
+
+            var ceilingY = _surfaceResolver.TryGetMonitorWorkAreaAtX(snapshot, nextX, out var monitorWorkArea)
+                ? monitorWorkArea.Top
+                : virtualBounds.Top;
+
+            if (nextY < ceilingY)
+            {
+                nextY = ceilingY;
+                if (_velocityY < 0)
+                {
+                    _velocityY = Math.Abs(_velocityY) * restitution;
+                }
+            }
+        }
+
+        _positionX = nextX;
+
+        if (Math.Abs(_velocityX) > 1e-3)
+        {
+            _facing = _velocityX > 0 ? AvatarFacing.Right : AvatarFacing.Left;
+        }
+
+        if (_velocityY >= 0)
+        {
+            if (_surfaceResolver.TryFindLandingSurface(
+                    snapshot,
+                    _positionX,
+                    previousY,
+                    nextY,
+                    _config.SurfaceSnapEpsilon,
+                    out var landingSurface))
+            {
+                _positionY = landingSurface.Y;
+                _velocityX = 0;
+                _velocityY = 0;
+                _currentSupport = landingSurface;
+                _state = LocomotionState.Idle;
+                return;
+            }
+
+            if (hasVirtualBounds && nextY >= virtualBounds.Bottom)
+            {
+                _positionY = virtualBounds.Bottom;
+                _velocityX = 0;
+                _velocityY = 0;
+                _currentSupport = null;
+                _state = LocomotionState.Idle;
+                return;
+            }
         }
 
         _positionY = nextY;
@@ -627,6 +833,77 @@ public sealed class PetLocomotionEngine
         }
 
         _positionY = Math.Clamp(_positionY, updatedEdge.Top, updatedEdge.Bottom);
+    }
+
+    private void StepGrabbed(double dt)
+    {
+        if (_grabMovedSinceLastStep)
+        {
+            _grabMovedSinceLastStep = false;
+            return;
+        }
+
+        _targetSwayDegrees = 0;
+        IntegrateSway(dt, 0);
+    }
+
+    private void IntegrateSway(double dt, double targetDegrees)
+    {
+        var angularAccel = ((targetDegrees - _swayDegrees) * _config.DangleSwaySpringStiffness)
+            - (_swayAngularVelocity * _config.DangleSwayDamping);
+        _swayAngularVelocity += angularAccel * dt;
+        _swayDegrees = Math.Clamp(
+            _swayDegrees + (_swayAngularVelocity * dt),
+            -_config.MaxDangleSwayDegrees,
+            _config.MaxDangleSwayDegrees);
+    }
+
+    private void PruneGrabSamples(double currentTimestampSeconds)
+    {
+        var window = Math.Max(0.01, _config.ThrowVelocityWindowSeconds);
+        var cutoff = currentTimestampSeconds - window;
+
+        // Keep at least the newest sample if all samples are older than cutoff.
+        while (_grabSamples.Count > 1 && _grabSamples[0].TimestampSeconds < cutoff)
+        {
+            _grabSamples.RemoveAt(0);
+        }
+    }
+
+    private (double Vx, double Vy) ComputeClampedFlickVelocity(double releaseTimestampSeconds)
+    {
+        if (_grabSamples.Count < 2)
+        {
+            return (0, 0);
+        }
+
+        var latest = _grabSamples[^1];
+        var window = Math.Max(0.01, _config.ThrowVelocityWindowSeconds);
+        if (releaseTimestampSeconds - latest.TimestampSeconds > window)
+        {
+            return (0, 0);
+        }
+
+        var earliest = _grabSamples[0];
+        var span = latest.TimestampSeconds - earliest.TimestampSeconds;
+        if (span <= 1e-6)
+        {
+            return (0, 0);
+        }
+
+        var vx = (latest.Position.X - earliest.Position.X) / span;
+        var vy = (latest.Position.Y - earliest.Position.Y) / span;
+
+        var maxSpeed = Math.Max(0, _config.MaxThrowSpeed);
+        var speed = Math.Sqrt((vx * vx) + (vy * vy));
+        if (speed > maxSpeed && speed > 1e-6)
+        {
+            var scale = maxSpeed / speed;
+            vx *= scale;
+            vy *= scale;
+        }
+
+        return (vx, vy);
     }
 
     private void StepGrounded(double dt, DesktopSnapshot snapshot)
@@ -806,6 +1083,8 @@ public sealed class PetLocomotionEngine
         LocomotionState.Hang => AvatarPose.Hang,
         LocomotionState.Pounce => AvatarPose.Pounce,
         LocomotionState.Glide => AvatarPose.Glide,
+        LocomotionState.Grabbed => AvatarPose.Grabbed,
+        LocomotionState.Thrown => AvatarPose.Thrown,
         _ => AvatarPose.Idle,
     };
 }

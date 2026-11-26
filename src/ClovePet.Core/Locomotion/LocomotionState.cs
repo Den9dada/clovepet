@@ -18,4 +18,6 @@ public enum LocomotionState
     Hang,
     Pounce,
     Glide,
+    Grabbed,
+    Thrown,
 }
