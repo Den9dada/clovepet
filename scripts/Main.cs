@@ -6,7 +6,9 @@ using ClovePet.Core.Domain;
 using ClovePet.Core.Geometry;
 using ClovePet.Core.Ipc;
 using ClovePet.Core.Lifecycle;
+using ClovePet.Core.Perception;
 using ClovePet.Core.Persistence;
+using ClovePet.Core.Power;
 using ClovePet.Core.Shell;
 using ClovePet.Core.Windowing;
 using ClovePet.Platform.Win32;
@@ -18,6 +20,7 @@ namespace ClovePet;
 /// <summary>
 /// Godot 4.7 shell entry point: enforces single-instance execution with Named Pipe wake handoff,
 /// initializes embedded SQLite persistence in WAL mode, wires the Windows system tray,
+/// Win32 event-driven desktop perception, and three-tier dynamic power governance,
 /// configures the tight-fit borderless transparent tool window, and updates per-pixel click-through.
 /// </summary>
 public partial class Main : Node2D
@@ -27,6 +30,9 @@ public partial class Main : Node2D
     private PetRuntimeController? _runtime;
     private NamedPipeIpcServer? _ipcServer;
     private SystemTrayController? _trayController;
+    private Win32DesktopPlatform? _desktopPlatform;
+    private DesktopSnapshotService? _snapshotService;
+    private PowerGovernor? _powerGovernor;
     private PixelArtAvatarAdapter? _avatar;
     private TightFitWindowLayout _layout = new(
         TightFitWindowLayout.DefaultLogicalCanvasSize,
@@ -35,6 +41,7 @@ public partial class Main : Node2D
     private nint _nativeWindowHandle;
     private bool? _lastClickThroughState;
     private bool _shuttingDown;
+    private PetActivityState _activityState = PetActivityState.Idle;
 
     public override void _Ready()
     {
@@ -49,6 +56,12 @@ public partial class Main : Node2D
 
         ConfigureTightFitWindow();
 
+        _desktopPlatform = new Win32DesktopPlatform(_nativeWindowHandle);
+        _desktopPlatform.ApplyPowerTier(Core.Platform.PowerTier.Idle);
+        _snapshotService = new DesktopSnapshotService(_desktopPlatform);
+        _powerGovernor = new PowerGovernor(_desktopPlatform);
+        _powerGovernor.Update(_activityState, _snapshotService.CurrentSnapshot);
+
         _avatar = GetNode<PixelArtAvatarAdapter>("PixelArtAvatar");
         _avatar.ApplyIntent(new AvatarIntent(AvatarPose.Idle, AvatarFacing.Right, AvatarExpression.Neutral));
 
@@ -60,6 +73,13 @@ public partial class Main : Node2D
 
     public override void _Process(double delta)
     {
+        _desktopPlatform?.PumpEvents(delta);
+        if (_snapshotService is not null)
+        {
+            _snapshotService.Tick(TimeSpan.FromSeconds(delta));
+            _powerGovernor?.Update(ResolveEffectiveActivityState(), _snapshotService.CurrentSnapshot);
+        }
+
         if (_avatar is null || _nativeWindowHandle == 0 || !GetWindow().Visible)
         {
             return;
@@ -70,9 +90,12 @@ public partial class Main : Node2D
             return;
         }
 
-        var windowPos = DisplayServer.WindowGetPosition();
-        var windowSize = DisplayServer.WindowGetSize();
-        var windowBounds = new IntRect(windowPos.X, windowPos.Y, windowSize.X, windowSize.Y);
+        var windowBounds = _desktopPlatform?.GetPetWindowBounds()
+            ?? new IntRect(
+                DisplayServer.WindowGetPosition().X,
+                DisplayServer.WindowGetPosition().Y,
+                DisplayServer.WindowGetSize().X,
+                DisplayServer.WindowGetSize().Y);
 
         var localPoint = _layout.ScreenToLogicalCanvas(windowBounds, cursorScreenPos);
         var isOpaque = localPoint is not null && _avatar.IsPointOpaque(localPoint.Value);
@@ -81,7 +104,14 @@ public partial class Main : Node2D
         if (_lastClickThroughState != shouldClickThrough)
         {
             _lastClickThroughState = shouldClickThrough;
-            Win32WindowStyles.SetClickThrough(_nativeWindowHandle, shouldClickThrough);
+            if (_desktopPlatform is not null)
+            {
+                _desktopPlatform.SetPetWindowClickThrough(shouldClickThrough);
+            }
+            else
+            {
+                Win32WindowStyles.SetClickThrough(_nativeWindowHandle, shouldClickThrough);
+            }
         }
     }
 
@@ -164,6 +194,7 @@ public partial class Main : Node2D
         }
 
         _trayController.UpdateState(_runtime.IsPetVisible, _runtime.AutonomyMode, _runtime.GetStatusSummary());
+        UpdatePowerTier();
     }
 
     private void ApplyPetVisibility(bool isVisible)
@@ -174,6 +205,26 @@ public partial class Main : Node2D
         {
             BringPetToForeground();
         }
+
+        UpdatePowerTier();
+    }
+
+    private void UpdatePowerTier()
+    {
+        if (_snapshotService is not null)
+        {
+            _powerGovernor?.Update(ResolveEffectiveActivityState(), _snapshotService.CurrentSnapshot);
+        }
+    }
+
+    private PetActivityState ResolveEffectiveActivityState()
+    {
+        if (!GetWindow().Visible || _runtime is { IsPetVisible: false } or { AutonomyMode: AutonomyMode.Focus })
+        {
+            return PetActivityState.Sleeping;
+        }
+
+        return _activityState;
     }
 
     private void BringPetToForeground()
@@ -220,6 +271,14 @@ public partial class Main : Node2D
 
     private void ShutdownServicesSynchronously()
     {
+        _snapshotService?.Dispose();
+        _snapshotService = null;
+
+        _desktopPlatform?.Dispose();
+        _desktopPlatform = null;
+
+        _powerGovernor = null;
+
         var ipcServer = _ipcServer;
         _ipcServer = null;
 
