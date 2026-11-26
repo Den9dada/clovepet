@@ -20,6 +20,8 @@ public partial class PixelArtAvatarAdapter : Node2D, IAvatarAdapter
     private PixelAlphaMask _canvasAlphaMask;
     private int _pixelScale = 2;
     private AvatarIntent _currentIntent = new(AvatarPose.Idle, AvatarFacing.Right, AvatarExpression.Neutral);
+    private AvatarIntent? _lastRenderedTextureIntent;
+    private int _lastRenderedPixelScale = -1;
 
     public PixelArtAvatarAdapter()
     {
@@ -82,22 +84,39 @@ public partial class PixelArtAvatarAdapter : Node2D, IAvatarAdapter
 
     private void RebuildVisual()
     {
-        var image = RenderPixelCat(_currentIntent);
-        UpdateCanvasAlphaMask(image);
+        var needsTextureRebuild = _lastRenderedTextureIntent is null
+            || _lastRenderedPixelScale != _pixelScale
+            || _lastRenderedTextureIntent.Pose != _currentIntent.Pose
+            || _lastRenderedTextureIntent.Facing != _currentIntent.Facing
+            || _lastRenderedTextureIntent.Expression != _currentIntent.Expression;
+
+        if (needsTextureRebuild)
+        {
+            var image = RenderPixelCat(_currentIntent);
+            UpdateCanvasAlphaMask(image);
+            _lastRenderedTextureIntent = _currentIntent;
+            _lastRenderedPixelScale = _pixelScale;
+
+            if (_sprite is not null)
+            {
+                _sprite.Texture = ImageTexture.CreateFromImage(image);
+                _sprite.TextureFilter = TextureFilterEnum.Nearest;
+            }
+        }
 
         if (_sprite is null)
         {
             return;
         }
 
-        _sprite.Texture = ImageTexture.CreateFromImage(image);
-        _sprite.TextureFilter = TextureFilterEnum.Nearest;
         _sprite.Scale = new Vector2(_pixelScale, _pixelScale);
 
-        // Align sprite bottom-center (SpriteWidth / 2, SpriteHeight) to BottomCenterAnchor.
-        var drawOriginX = BottomCenterAnchor.X - ((SpriteWidth * _pixelScale) / 2);
-        var drawOriginY = BottomCenterAnchor.Y - (SpriteHeight * _pixelScale);
-        _sprite.Position = new Vector2(drawOriginX, drawOriginY);
+        // Anchor sprite bottom-center to BottomCenterAnchor while pivoting dangling sway around top-center.
+        _sprite.Offset = new Vector2(-SpriteWidth / 2f, 0f);
+        _sprite.Position = new Vector2(
+            BottomCenterAnchor.X,
+            BottomCenterAnchor.Y - (SpriteHeight * _pixelScale));
+        _sprite.RotationDegrees = (float)_currentIntent.SwayDegrees;
     }
 
     private void UpdateCanvasAlphaMask(Image spriteImage)

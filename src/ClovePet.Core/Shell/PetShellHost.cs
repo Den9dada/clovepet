@@ -84,13 +84,17 @@ public sealed class PetShellHost : IDisposable
         _platform.SetPetWindowBounds(_layout.ComputeWindowBounds(_anchorWorldPosition));
     }
 
-    public void UpdatePointerClickThrough(IntPoint screenPointerPosition)
+    public bool IsPointOnPet(IntPoint screenPointerPosition)
     {
         EnsureStarted();
         var windowBounds = _platform.GetPetWindowBounds();
         var localPoint = _layout.ScreenToLogicalCanvas(windowBounds, screenPointerPosition);
-        var isOpaque = localPoint is not null && _avatar.IsPointOpaque(localPoint.Value);
-        _platform.SetPetWindowClickThrough(!isOpaque);
+        return localPoint is not null && _avatar.IsPointOpaque(localPoint.Value);
+    }
+
+    public void UpdatePointerClickThrough(IntPoint screenPointerPosition)
+    {
+        _platform.SetPetWindowClickThrough(!IsPointOnPet(screenPointerPosition));
     }
 
     public void Dispose()

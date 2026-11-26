@@ -44,6 +44,8 @@ public partial class Main : Node2D
     private nint _nativeWindowHandle;
     private bool? _lastClickThroughState;
     private AvatarIntent? _lastDispatchedIntent;
+    private double _elapsedSeconds;
+    private bool _isMouseGrabbing;
     private bool _shuttingDown;
 
     public override void _Ready()
@@ -74,16 +76,65 @@ public partial class Main : Node2D
         InitializePersistenceAndIpc();
     }
 
+    public override void _Input(InputEvent @event)
+    {
+        if (_shellHost is null || _locomotionEngine is null || !GetWindow().Visible)
+        {
+            return;
+        }
+
+        if (@event is InputEventMouseButton { ButtonIndex: MouseButton.Left } mouseButton)
+        {
+            if (mouseButton.Pressed)
+            {
+                if (TryGetCursorScreenPosition(out var cursorScreenPos)
+                    && _shellHost.IsPointOnPet(cursorScreenPos))
+                {
+                    _isMouseGrabbing = true;
+                    _locomotionEngine.BeginGrab(cursorScreenPos, _elapsedSeconds);
+                    SetClickThrough(false);
+                }
+            }
+            else if (_isMouseGrabbing)
+            {
+                _isMouseGrabbing = false;
+                _locomotionEngine.ReleaseGrab(_elapsedSeconds);
+            }
+        }
+        else if (@event is InputEventMouseMotion && _isMouseGrabbing)
+        {
+            if (TryGetCursorScreenPosition(out var cursorScreenPos))
+            {
+                _locomotionEngine.UpdateGrab(cursorScreenPos, _elapsedSeconds);
+            }
+        }
+    }
+
     public override void _Process(double delta)
     {
+        _elapsedSeconds += delta;
         _desktopPlatform?.PumpEvents(delta);
+
+        if (_isMouseGrabbing && _locomotionEngine is not null)
+        {
+            if (!Input.IsMouseButtonPressed(MouseButton.Left))
+            {
+                _isMouseGrabbing = false;
+                _locomotionEngine.ReleaseGrab(_elapsedSeconds);
+            }
+            else if (TryGetCursorScreenPosition(out var grabbedCursorPos))
+            {
+                _locomotionEngine.UpdateGrab(grabbedCursorPos, _elapsedSeconds);
+            }
+        }
+
         if (_snapshotService is not null)
         {
             _snapshotService.Tick(TimeSpan.FromSeconds(delta));
 
             if (_locomotionEngine is not null
                 && GetWindow().Visible
-                && _runtime is not { AutonomyMode: AutonomyMode.Focus })
+                && (_isMouseGrabbing || _runtime is not { AutonomyMode: AutonomyMode.Focus }))
             {
                 _locomotionEngine.Step(delta, _snapshotService.CurrentSnapshot);
                 _snapshotService.AttachedWindowHandle = _locomotionEngine.AttachedWindowHandle != 0
@@ -114,9 +165,40 @@ public partial class Main : Node2D
             return;
         }
 
-        if (!Win32WindowStyles.TryGetCursorScreenPosition(out var cursorScreenPos))
+        if (_isMouseGrabbing)
+        {
+            SetClickThrough(false);
+            return;
+        }
+
+        if (!TryGetCursorScreenPosition(out var cursorScreenPos))
         {
             return;
+        }
+
+        var isOpaque = _shellHost is not null
+            ? _shellHost.IsPointOnPet(cursorScreenPos)
+            : IsCursorOnAvatarFallback(cursorScreenPos);
+        SetClickThrough(!isOpaque);
+    }
+
+    private bool TryGetCursorScreenPosition(out IntPoint cursorScreenPos)
+    {
+        if (Win32WindowStyles.TryGetCursorScreenPosition(out cursorScreenPos))
+        {
+            return true;
+        }
+
+        var mousePos = DisplayServer.MouseGetPosition();
+        cursorScreenPos = new IntPoint(mousePos.X, mousePos.Y);
+        return true;
+    }
+
+    private bool IsCursorOnAvatarFallback(IntPoint cursorScreenPos)
+    {
+        if (_avatar is null)
+        {
+            return false;
         }
 
         var windowBounds = _desktopPlatform?.GetPetWindowBounds()
@@ -128,20 +210,24 @@ public partial class Main : Node2D
 
         var activeLayout = _shellHost?.Layout ?? _layout;
         var localPoint = activeLayout.ScreenToLogicalCanvas(windowBounds, cursorScreenPos);
-        var isOpaque = localPoint is not null && _avatar.IsPointOpaque(localPoint.Value);
-        var shouldClickThrough = !isOpaque;
+        return localPoint is not null && _avatar.IsPointOpaque(localPoint.Value);
+    }
 
-        if (_lastClickThroughState != shouldClickThrough)
+    private void SetClickThrough(bool shouldClickThrough)
+    {
+        if (_lastClickThroughState == shouldClickThrough)
         {
-            _lastClickThroughState = shouldClickThrough;
-            if (_desktopPlatform is not null)
-            {
-                _desktopPlatform.SetPetWindowClickThrough(shouldClickThrough);
-            }
-            else
-            {
-                Win32WindowStyles.SetClickThrough(_nativeWindowHandle, shouldClickThrough);
-            }
+            return;
+        }
+
+        _lastClickThroughState = shouldClickThrough;
+        if (_desktopPlatform is not null)
+        {
+            _desktopPlatform.SetPetWindowClickThrough(shouldClickThrough);
+        }
+        else if (_nativeWindowHandle != 0)
+        {
+            Win32WindowStyles.SetClickThrough(_nativeWindowHandle, shouldClickThrough);
         }
     }
 
