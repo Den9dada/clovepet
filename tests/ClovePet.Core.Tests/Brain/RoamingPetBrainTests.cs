@@ -96,6 +96,46 @@ public sealed class RoamingPetBrainTests
     }
 
     [Fact]
+    public async Task DecideAsync_InQuietMode_WalksToCornerWhenAwayThenStaysIdleInCorner()
+    {
+        var snapshot = new DesktopSnapshot(
+            Monitors: [PrimaryMonitor],
+            Windows:
+            [
+                new DesktopWindowInfo(202, "Docs", "msedge", new IntRect(1000, 200, 600, 450), 1, false, false, false),
+            ],
+            IsFullscreenAppActive: false,
+            IsSessionLocked: false,
+            CapturedAtUtc: DateTimeOffset.UtcNow);
+
+        var brain = new RoamingPetBrain(() => 0.1);
+
+        // Pet is away from the bottom-right corner -> walks quietly to the corner and never climbs windows.
+        var awayContext = new BrainContext(
+            DesktopSnapshot: snapshot,
+            VitalityState: VitalityState.Create(90, 90, 90),
+            CurrentTime: DateTimeOffset.UtcNow,
+            AutonomyMode: AutonomyMode.Quiet,
+            LocomotionState: LocomotionState.Idle,
+            PetAnchor: new IntPoint(500, 1040),
+            AvailableSkills: Array.Empty<SkillDescriptor>(),
+            IsFullscreenBackoff: false);
+
+        var walkIntent = await brain.DecideAsync(awayContext);
+        Assert.Equal(BrainIntentKind.WalkTo, walkIntent.Kind);
+        Assert.NotNull(walkIntent.TargetPoint);
+        Assert.InRange(walkIntent.TargetPoint!.Value.X, PrimaryMonitor.WorkArea.Right - 96, PrimaryMonitor.WorkArea.Right);
+        Assert.Equal(PrimaryMonitor.WorkArea.Bottom, walkIntent.TargetPoint.Value.Y);
+        Assert.Null(walkIntent.TargetWindowHandle);
+
+        // Once arrived at the corner -> stays idle (never walks away or climbs windows).
+        var cornerContext = awayContext with { PetAnchor = walkIntent.TargetPoint.Value };
+        var cornerIntent = await brain.DecideAsync(cornerContext);
+        Assert.Equal(BrainIntentKind.StayIdle, cornerIntent.Kind);
+        Assert.Null(cornerIntent.TargetWindowHandle);
+    }
+
+    [Fact]
     public async Task DecideAsync_InFreeMode_ClimbsOnlyNonFocusedEligibleWindows()
     {
         var focusedWindow = new DesktopWindowInfo(100, "Focused App", "app", new IntRect(100, 100, 600, 400), 0, false, IsForeground: true, false);

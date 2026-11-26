@@ -41,9 +41,10 @@ public sealed class DesktopSnapshotService : IDisposable
         get => _attachedWindowHandle;
         set
         {
-            if (_attachedWindowHandle != value)
+            var normalized = value is 0 ? null : value;
+            if (_attachedWindowHandle != normalized)
             {
-                _attachedWindowHandle = value;
+                _attachedWindowHandle = normalized;
                 _attachedSyncAccumulator = TimeSpan.Zero;
             }
         }

@@ -65,13 +65,9 @@ public sealed class SqlitePersistenceStore : IPetPersistenceStore
         return new SqlitePersistenceStore(builder.ToString());
     }
 
-    public async Task InitializeAsync(CancellationToken cancellationToken = default)
-    {
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+    public Task InitializeAsync(CancellationToken cancellationToken = default) =>
+        WithConnectionAsync(async connection =>
         {
-            var connection = await EnsureConnectionOpenLockedAsync(cancellationToken).ConfigureAwait(false);
-
             await using var pragmaCommand = connection.CreateCommand();
             pragmaCommand.CommandText =
                 """
@@ -105,73 +101,44 @@ public sealed class SqlitePersistenceStore : IPetPersistenceStore
                 );
                 """;
             await schemaCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
+        }, cancellationToken);
 
-    public async Task<string> GetJournalModeAsync(CancellationToken cancellationToken = default)
-    {
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+    public Task<string> GetJournalModeAsync(CancellationToken cancellationToken = default) =>
+        WithConnectionAsync(async connection =>
         {
-            var connection = await EnsureConnectionOpenLockedAsync(cancellationToken).ConfigureAwait(false);
             await using var command = connection.CreateCommand();
             command.CommandText = "PRAGMA journal_mode;";
             var result = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
             return Convert.ToString(result, CultureInfo.InvariantCulture) ?? string.Empty;
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
+        }, cancellationToken);
 
-    public async Task<string?> GetSettingAsync(string key, CancellationToken cancellationToken = default)
+    public Task<string?> GetSettingAsync(string key, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
 
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        return WithConnectionAsync(async connection =>
         {
-            var connection = await EnsureConnectionOpenLockedAsync(cancellationToken).ConfigureAwait(false);
             await using var command = connection.CreateCommand();
             command.CommandText = "SELECT value FROM app_settings WHERE key = $key;";
             command.Parameters.AddWithValue("$key", key);
             var result = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
             return result is null or DBNull ? null : Convert.ToString(result, CultureInfo.InvariantCulture);
-        }
-        finally
-        {
-            _gate.Release();
-        }
+        }, cancellationToken);
     }
 
-    public async Task SetSettingAsync(string key, string value, CancellationToken cancellationToken = default)
+    public Task SetSettingAsync(string key, string value, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         ArgumentNullException.ThrowIfNull(value);
 
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            var connection = await EnsureConnectionOpenLockedAsync(cancellationToken).ConfigureAwait(false);
-            await UpsertSettingLockedAsync(connection, key, value, DateTimeOffset.UtcNow, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            _gate.Release();
-        }
+        return WithConnectionAsync(
+            connection => UpsertSettingLockedAsync(connection, key, value, DateTimeOffset.UtcNow, cancellationToken),
+            cancellationToken);
     }
 
-    public async Task<AppSettings> GetAppSettingsAsync(CancellationToken cancellationToken = default)
-    {
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+    public Task<AppSettings> GetAppSettingsAsync(CancellationToken cancellationToken = default) =>
+        WithConnectionAsync(async connection =>
         {
-            var connection = await EnsureConnectionOpenLockedAsync(cancellationToken).ConfigureAwait(false);
             await using var command = connection.CreateCommand();
             command.CommandText = "SELECT key, value FROM app_settings WHERE key IN ($autonomyKey, $scaleKey);";
             command.Parameters.AddWithValue("$autonomyKey", AutonomyModeSettingKey);
@@ -199,21 +166,14 @@ public sealed class SqlitePersistenceStore : IPetPersistenceStore
             }
 
             return new AppSettings(autonomyMode, pixelScale);
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
+        }, cancellationToken);
 
-    public async Task SaveAppSettingsAsync(AppSettings settings, CancellationToken cancellationToken = default)
+    public Task SaveAppSettingsAsync(AppSettings settings, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(settings);
 
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        return WithConnectionAsync(async connection =>
         {
-            var connection = await EnsureConnectionOpenLockedAsync(cancellationToken).ConfigureAwait(false);
             var now = DateTimeOffset.UtcNow;
 
             await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
@@ -232,24 +192,18 @@ public sealed class SqlitePersistenceStore : IPetPersistenceStore
                 cancellationToken,
                 transaction).ConfigureAwait(false);
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            _gate.Release();
-        }
+        }, cancellationToken);
     }
 
-    public async Task<bool> GetSkillPermissionAsync(
+    public Task<bool> GetSkillPermissionAsync(
         string skillId,
         bool defaultValue = false,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(skillId);
 
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        return WithConnectionAsync(async connection =>
         {
-            var connection = await EnsureConnectionOpenLockedAsync(cancellationToken).ConfigureAwait(false);
             await using var command = connection.CreateCommand();
             command.CommandText = "SELECT enabled FROM skill_permissions WHERE skill_id = $skillId;";
             command.Parameters.AddWithValue("$skillId", skillId);
@@ -260,24 +214,18 @@ public sealed class SqlitePersistenceStore : IPetPersistenceStore
             }
 
             return Convert.ToInt64(result, CultureInfo.InvariantCulture) != 0;
-        }
-        finally
-        {
-            _gate.Release();
-        }
+        }, cancellationToken);
     }
 
-    public async Task SetSkillPermissionAsync(
+    public Task SetSkillPermissionAsync(
         string skillId,
         bool enabled,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(skillId);
 
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        return WithConnectionAsync(async connection =>
         {
-            var connection = await EnsureConnectionOpenLockedAsync(cancellationToken).ConfigureAwait(false);
             await using var command = connection.CreateCommand();
             command.CommandText =
                 """
@@ -291,20 +239,13 @@ public sealed class SqlitePersistenceStore : IPetPersistenceStore
             command.Parameters.AddWithValue("$enabled", enabled ? 1 : 0);
             command.Parameters.AddWithValue("$updatedAt", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            _gate.Release();
-        }
+        }, cancellationToken);
     }
 
-    public async Task<IReadOnlyDictionary<string, bool>> GetAllSkillPermissionsAsync(
-        CancellationToken cancellationToken = default)
-    {
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+    public Task<IReadOnlyDictionary<string, bool>> GetAllSkillPermissionsAsync(
+        CancellationToken cancellationToken = default) =>
+        WithConnectionAsync<IReadOnlyDictionary<string, bool>>(async connection =>
         {
-            var connection = await EnsureConnectionOpenLockedAsync(cancellationToken).ConfigureAwait(false);
             await using var command = connection.CreateCommand();
             command.CommandText = "SELECT skill_id, enabled FROM skill_permissions;";
 
@@ -316,19 +257,11 @@ public sealed class SqlitePersistenceStore : IPetPersistenceStore
             }
 
             return results;
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
+        }, cancellationToken);
 
-    public async Task<VitalityState> GetVitalityStateAsync(CancellationToken cancellationToken = default)
-    {
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+    public Task<VitalityState> GetVitalityStateAsync(CancellationToken cancellationToken = default) =>
+        WithConnectionAsync(async connection =>
         {
-            var connection = await EnsureConnectionOpenLockedAsync(cancellationToken).ConfigureAwait(false);
             await using var command = connection.CreateCommand();
             command.CommandText = "SELECT energy, hunger, mood, updated_at FROM vitality_state WHERE id = 1;";
 
@@ -351,21 +284,14 @@ public sealed class SqlitePersistenceStore : IPetPersistenceStore
                 : DateTimeOffset.UtcNow;
 
             return VitalityState.Create(energy, hunger, mood, updatedAt);
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
+        }, cancellationToken);
 
-    public async Task SaveVitalityStateAsync(VitalityState state, CancellationToken cancellationToken = default)
+    public Task SaveVitalityStateAsync(VitalityState state, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(state);
 
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        return WithConnectionAsync(async connection =>
         {
-            var connection = await EnsureConnectionOpenLockedAsync(cancellationToken).ConfigureAwait(false);
             var clamped = VitalityState.Create(state.Energy, state.Hunger, state.Mood, state.UpdatedAtUtc);
 
             await using var command = connection.CreateCommand();
@@ -384,11 +310,7 @@ public sealed class SqlitePersistenceStore : IPetPersistenceStore
             command.Parameters.AddWithValue("$mood", clamped.Mood);
             command.Parameters.AddWithValue("$updatedAt", clamped.UpdatedAtUtc.ToString("O", CultureInfo.InvariantCulture));
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            _gate.Release();
-        }
+        }, cancellationToken);
     }
 
     public async ValueTask DisposeAsync()
@@ -422,6 +344,38 @@ public sealed class SqlitePersistenceStore : IPetPersistenceStore
         {
             _gate.Release();
             _gate.Dispose();
+        }
+    }
+
+    private async Task WithConnectionAsync(
+        Func<SqliteConnection, Task> action,
+        CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var connection = await EnsureConnectionOpenLockedAsync(cancellationToken).ConfigureAwait(false);
+            await action(connection).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private async Task<T> WithConnectionAsync<T>(
+        Func<SqliteConnection, Task<T>> action,
+        CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var connection = await EnsureConnectionOpenLockedAsync(cancellationToken).ConfigureAwait(false);
+            return await action(connection).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
         }
     }
 

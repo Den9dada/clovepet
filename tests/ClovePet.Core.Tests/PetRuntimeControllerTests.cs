@@ -2,6 +2,7 @@ using ClovePet.Core.Domain;
 using ClovePet.Core.Geometry;
 using ClovePet.Core.Ipc;
 using ClovePet.Core.Persistence;
+using ClovePet.Core.Platform;
 using ClovePet.Core.Shell;
 using Xunit;
 
@@ -82,5 +83,24 @@ public sealed class PetRuntimeControllerTests
         controller.HandleIpcMessage(IpcMessage.CreateSkillTrigger(expected));
 
         Assert.Equal(expected, observed);
+    }
+
+    [Fact]
+    public async Task GetStatusSummary_WithLiveRuntimeStats_IncludesPowerTierFpsAndRam()
+    {
+        await using var store = SqlitePersistenceStore.CreateInMemory();
+        await store.InitializeAsync();
+        await using var controller = new PetRuntimeController(store, TimeSpan.FromMilliseconds(20));
+        await controller.InitializeAsync();
+        controller.SetPixelScale(3);
+        controller.SetAutonomyMode(AutonomyMode.Quiet);
+
+        var summary = controller.GetStatusSummary(PowerTier.Idle, fps: 15.0, workingSetMb: 64.5);
+
+        Assert.Contains("Quiet", summary);
+        Assert.Contains("3x", summary);
+        Assert.Contains("Idle", summary);
+        Assert.Contains("15 FPS", summary);
+        Assert.Contains("64.5 MB", summary);
     }
 }

@@ -580,9 +580,7 @@ public sealed class PetLocomotionEngine
                     _config.SurfaceSnapEpsilon,
                     out var landingSurface))
             {
-                _positionY = landingSurface.Y;
-                _currentSupport = landingSurface;
-                _state = LocomotionState.Idle;
+                SnapToLandingSurface(landingSurface);
                 return;
             }
 
@@ -609,12 +607,7 @@ public sealed class PetLocomotionEngine
                 _config.SurfaceSnapEpsilon,
                 out var impactSurface))
         {
-            _positionY = impactSurface.Y;
-            _pounceTarget = null;
-            _velocityX = 0;
-            _velocityY = 0;
-            _currentSupport = impactSurface;
-            _state = LocomotionState.Idle;
+            SnapToLandingSurface(impactSurface);
             return;
         }
 
@@ -681,11 +674,7 @@ public sealed class PetLocomotionEngine
                     _config.SurfaceSnapEpsilon,
                     out var landingSurface))
             {
-                _positionY = landingSurface.Y;
-                _velocityX = 0;
-                _velocityY = 0;
-                _currentSupport = landingSurface;
-                _state = LocomotionState.Idle;
+                SnapToLandingSurface(landingSurface);
                 return;
             }
 
@@ -812,12 +801,8 @@ public sealed class PetLocomotionEngine
                     SurfaceSupportKind.WindowTop,
                     out var topSupport))
             {
-                _currentSupport = topSupport;
                 _positionX = Math.Clamp(_positionX, topSupport.Left, topSupport.Right);
-                _positionY = topSupport.Y;
-                _velocityX = 0;
-                _velocityY = 0;
-                _state = LocomotionState.Idle;
+                SnapToLandingSurface(topSupport);
                 return;
             }
 
@@ -953,15 +938,23 @@ public sealed class PetLocomotionEngine
     {
         if (_currentSupport is { Kind: SurfaceSupportKind.WindowTop } windowSupport)
         {
-            if (_surfaceResolver.TryFindWindowTopByHandle(snapshot, windowSupport.WindowHandle, out var updatedWindow)
-                && updatedWindow.ContainsX(_positionX))
+            if (_surfaceResolver.TryFindWindowTopByHandle(snapshot, windowSupport.WindowHandle, out var updatedWindow))
             {
-                _currentSupport = updatedWindow;
-                _positionY = updatedWindow.Y;
-                return true;
+                var deltaX = updatedWindow.Left - windowSupport.Left;
+                if (deltaX != 0)
+                {
+                    _positionX = Math.Clamp(_positionX + deltaX, updatedWindow.Left, updatedWindow.Right);
+                }
+
+                if (updatedWindow.ContainsX(_positionX))
+                {
+                    _currentSupport = updatedWindow;
+                    _positionY = updatedWindow.Y;
+                    return true;
+                }
             }
 
-            // Supporting window disappeared, minimized, or moved out from under Pet's X.
+            // Supporting window disappeared, minimized, or Pet walked/slid off its span.
             return false;
         }
 
@@ -1047,16 +1040,22 @@ public sealed class PetLocomotionEngine
                     _config.SurfaceSnapEpsilon,
                     out var landingSurface))
             {
-                _positionY = landingSurface.Y;
-                _velocityX = 0;
-                _velocityY = 0;
-                _currentSupport = landingSurface;
-                _state = LocomotionState.Idle;
+                SnapToLandingSurface(landingSurface);
                 return;
             }
         }
 
         _positionY = nextY;
+    }
+
+    private void SnapToLandingSurface(SurfaceSupport surface)
+    {
+        _positionY = surface.Y;
+        _pounceTarget = null;
+        _velocityX = 0;
+        _velocityY = 0;
+        _currentSupport = surface;
+        _state = LocomotionState.Idle;
     }
 
     private void BeginFall()

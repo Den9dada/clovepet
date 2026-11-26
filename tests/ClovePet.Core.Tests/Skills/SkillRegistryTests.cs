@@ -34,21 +34,22 @@ public sealed class SkillRegistryTests
             SkillTriggerSource.ContextMenu,
             [@"C:\demo\temp.txt"],
             new IntPoint(420, 310),
-            onAnimationStartedAsync: (_, _, _) =>
-            {
-                animationStarted = true;
-                return ValueTask.CompletedTask;
-            },
-            waitForImpactKeyframeAsync: _ =>
-            {
-                impactAwaited = true;
-                return ValueTask.CompletedTask;
-            },
-            onFeedbackAsync: (_, _, _) =>
-            {
-                feedbackCalled = true;
-                return ValueTask.CompletedTask;
-            });
+            animationHooks: new SkillAnimationHooks(
+                OnAnimationStartedAsync: (_, _, _) =>
+                {
+                    animationStarted = true;
+                    return ValueTask.CompletedTask;
+                },
+                WaitForImpactKeyframeAsync: _ =>
+                {
+                    impactAwaited = true;
+                    return ValueTask.CompletedTask;
+                },
+                OnFeedbackAsync: (_, _, _) =>
+                {
+                    feedbackCalled = true;
+                    return ValueTask.CompletedTask;
+                }));
 
         var result = await registry.ExecuteAsync("file.delete", context);
 
@@ -179,22 +180,23 @@ public sealed class SkillRegistryTests
             SkillTriggerSource.ContextMenu,
             filePaths: [@"C:\demo\old.log"],
             triggerScreenPos: new IntPoint(300, 260),
-            onAnimationStartedAsync: (_, _, _) =>
-            {
-                events.Add("animation_started");
-                return ValueTask.CompletedTask;
-            },
-            waitForImpactKeyframeAsync: async ct =>
-            {
-                events.Add("awaiting_impact");
-                await impactGate.Task.WaitAsync(ct);
-                events.Add("impact_reached");
-            },
-            onFeedbackAsync: (_, _, _) =>
-            {
-                events.Add("feedback");
-                return ValueTask.CompletedTask;
-            });
+            animationHooks: new SkillAnimationHooks(
+                OnAnimationStartedAsync: (_, _, _) =>
+                {
+                    events.Add("animation_started");
+                    return ValueTask.CompletedTask;
+                },
+                WaitForImpactKeyframeAsync: async ct =>
+                {
+                    events.Add("awaiting_impact");
+                    await impactGate.Task.WaitAsync(ct);
+                    events.Add("impact_reached");
+                },
+                OnFeedbackAsync: (_, _, _) =>
+                {
+                    events.Add("feedback");
+                    return ValueTask.CompletedTask;
+                }));
 
         var executionTask = registry.ExecuteAsync("file.delete", context);
 
@@ -219,7 +221,8 @@ public sealed class SkillRegistryTests
             SkillTriggerSource.ContextMenu,
             filePaths: [@"C:\demo\keep.log"],
             triggerScreenPos: new IntPoint(300, 260),
-            waitForImpactKeyframeAsync: async ct => await cancelGate.Task.WaitAsync(ct),
+            animationHooks: new SkillAnimationHooks(
+                WaitForImpactKeyframeAsync: async ct => await cancelGate.Task.WaitAsync(ct)),
             cancellationToken: cts.Token);
 
         var cancelTask = registry.ExecuteAsync("file.delete", cancelledContext);

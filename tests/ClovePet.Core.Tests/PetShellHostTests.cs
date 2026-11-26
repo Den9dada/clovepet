@@ -136,6 +136,48 @@ public sealed class PetShellHostTests
         Assert.Equal(new IntRect(704, 560, 512, 512), platform.GetPetWindowBounds());
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public void IsPointOnPet_MatchesScaledAvatarPixelsAtAllIntegerScales(int pixelScale)
+    {
+        var platform = new FakeDesktopPlatform();
+        var avatar = new FakeAvatarAdapter(CreateCenteredSpriteMask(), TightFitWindowLayout.DefaultBottomCenterAnchor);
+        var layout = new TightFitWindowLayout(
+            TightFitWindowLayout.DefaultLogicalCanvasSize,
+            TightFitWindowLayout.DefaultBottomCenterAnchor,
+            pixelScale: 1);
+        using var host = new PetShellHost(platform, avatar, new FakeSingleInstanceGuard(true), layout);
+        Assert.True(host.TryStart());
+
+        host.SetPixelScale(pixelScale);
+        var anchor = host.CurrentAnchorWorldPosition;
+
+        // Torso center above anchor is always opaque at (anchor.X, anchor.Y - 32 * scale).
+        Assert.True(host.IsPointOnPet(new IntPoint(anchor.X, anchor.Y - (32 * pixelScale))));
+        // Just above the avatar head is transparent.
+        Assert.False(host.IsPointOnPet(new IntPoint(anchor.X, anchor.Y - (65 * pixelScale))));
+        // Just below the anchor is transparent.
+        Assert.False(host.IsPointOnPet(new IntPoint(anchor.X, anchor.Y + 1)));
+    }
+
+    [Fact]
+    public void AvatarIntent_PreservesOptionalActionTrigger()
+    {
+        var intent = new AvatarIntent(
+            AvatarPose.SkillPerform,
+            AvatarFacing.Right,
+            AvatarExpression.Happy,
+            LookTarget: new IntPoint(100, 200),
+            ActionTrigger: "skill.wave",
+            SwayDegrees: 4.5);
+
+        Assert.Equal("skill.wave", intent.ActionTrigger);
+        Assert.Equal(4.5, intent.SwayDegrees);
+    }
+
     [Fact]
     public void FakeDesktopPlatform_ExposesWindowLookupAndFullscreenEvents()
     {

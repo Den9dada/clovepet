@@ -8,7 +8,7 @@ namespace ClovePet.Core.Avatar;
 /// </summary>
 public interface IAvatarAdapter
 {
-    IntSize BaseSpriteSize { get; }
+    IntSize BaseAvatarSize { get; }
 
     int PixelScale { get; set; }
 

@@ -68,6 +68,10 @@ public sealed class PetBrainCoordinator
 
     public bool IsResting => _isResting;
 
+    public AvatarIntent CurrentAvatarIntent => _isResting
+        ? new AvatarIntent(AvatarPose.Sleep, _locomotion.Facing, AvatarExpression.Sleepy)
+        : _locomotion.CurrentAvatarIntent;
+
     public PetActivityState EffectiveActivityState
     {
         get
@@ -97,6 +101,7 @@ public sealed class PetBrainCoordinator
             _walkTargetX = null;
             _decisionAccumulator = TimeSpan.Zero;
             _isResting = true;
+            _snapshotService.AttachedWindowHandle = null;
             if (_locomotion.IsGrounded && _locomotion.State != LocomotionState.Lie)
             {
                 _locomotion.Lie();

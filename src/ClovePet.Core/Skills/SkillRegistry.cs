@@ -131,24 +131,25 @@ public sealed class SkillRegistry : ISkillRegistry
             await skill.PrepareAsync(context).ConfigureAwait(false);
             context.CancellationToken.ThrowIfCancellationRequested();
 
-            if (context.OnAnimationStartedAsync is not null)
+            var hooks = context.AnimationHooks;
+            if (hooks?.OnAnimationStartedAsync is not null)
             {
-                await context.OnAnimationStartedAsync(descriptor, context, context.CancellationToken)
+                await hooks.OnAnimationStartedAsync(descriptor, context, context.CancellationToken)
                     .ConfigureAwait(false);
                 context.CancellationToken.ThrowIfCancellationRequested();
             }
 
-            if (context.WaitForImpactKeyframeAsync is not null)
+            if (hooks?.WaitForImpactKeyframeAsync is not null)
             {
-                await context.WaitForImpactKeyframeAsync(context.CancellationToken).ConfigureAwait(false);
+                await hooks.WaitForImpactKeyframeAsync(context.CancellationToken).ConfigureAwait(false);
                 context.CancellationToken.ThrowIfCancellationRequested();
             }
 
             var result = await skill.ExecuteOnImpactAsync(context).ConfigureAwait(false);
 
-            if (context.OnFeedbackAsync is not null)
+            if (hooks?.OnFeedbackAsync is not null)
             {
-                await context.OnFeedbackAsync(descriptor, result, context.CancellationToken).ConfigureAwait(false);
+                await hooks.OnFeedbackAsync(descriptor, result, context.CancellationToken).ConfigureAwait(false);
             }
 
             return result;

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using ClovePet.Core.Geometry;
 using ClovePet.Core.Platform;
@@ -22,6 +23,7 @@ public sealed class Win32DesktopPlatform : IDesktopPlatform, IDisposable
     private const uint EventSystemMoveSizeEnd = 0x000B;
     private const uint EventSystemMinimizeStart = 0x0016;
     private const uint EventSystemMinimizeEnd = 0x0017;
+    private const uint EventSystemDesktopSwitch = 0x0020;
     private const uint EventObjectCreate = 0x8000;
     private const uint EventObjectDestroy = 0x8001;
     private const uint EventObjectShow = 0x8002;
@@ -30,6 +32,9 @@ public sealed class Win32DesktopPlatform : IDesktopPlatform, IDisposable
     private const uint WinEventOutOfContext = 0x0000;
     private const uint WinEventSkipOwnProcess = 0x0002;
     private const int ObjIdWindow = 0;
+
+    private const uint GwHwndPrev = 3;
+    private const int MaxZOrderWalkSteps = 4096;
 
     private const int GwlExStyle = -20;
     private const long WsExToolWindow = 0x00000080L;
@@ -58,9 +63,10 @@ public sealed class Win32DesktopPlatform : IDesktopPlatform, IDisposable
     private readonly ConcurrentQueue<DesktopWindowEvent> _pendingEvents = new();
     private readonly List<nint> _hookHandles = new();
     private readonly WinEventDelegate? _winEventProc;
+    private EventInfo? _sessionSwitchEvent;
+    private Delegate? _sessionSwitchDelegate;
     private PowerTier _currentPowerTier = PowerTier.Idle;
     private bool _lastSessionLocked;
-    private double _sessionLockCheckAccumulator;
     private bool _disposed;
 
     public Win32DesktopPlatform(nint petWindowHandle)
@@ -73,6 +79,7 @@ public sealed class Win32DesktopPlatform : IDesktopPlatform, IDisposable
             _lastSessionLocked = QuerySessionLocked();
             _winEventProc = OnWinEvent;
             InstallWinEventHooks();
+            TrySubscribeSessionSwitchEvent();
         }
     }
 
@@ -81,7 +88,7 @@ public sealed class Win32DesktopPlatform : IDesktopPlatform, IDisposable
     public PowerTier CurrentPowerTier => _currentPowerTier;
 
     /// <summary>
-    /// Marshals queued Win32 hook events onto the Godot main loop without blocking hook callbacks.
+    /// Marshals queued Win32 hook and session events onto the Godot main loop with zero background polling.
     /// </summary>
     public void PumpEvents(double deltaSeconds)
     {
@@ -93,24 +100,6 @@ public sealed class Win32DesktopPlatform : IDesktopPlatform, IDisposable
         while (_pendingEvents.TryDequeue(out var desktopEvent))
         {
             DesktopChanged?.Invoke(desktopEvent);
-        }
-
-        if (OperatingSystem.IsWindows() && deltaSeconds > 0)
-        {
-            _sessionLockCheckAccumulator += deltaSeconds;
-            if (_sessionLockCheckAccumulator >= 1.0)
-            {
-                _sessionLockCheckAccumulator = 0;
-                var locked = QuerySessionLocked();
-                if (locked != _lastSessionLocked)
-                {
-                    _lastSessionLocked = locked;
-                    DesktopChanged?.Invoke(new DesktopWindowEvent(
-                        DesktopWindowEventKind.SessionLockChanged,
-                        0,
-                        DateTimeOffset.UtcNow));
-                }
-            }
         }
     }
 
@@ -135,7 +124,8 @@ public sealed class Win32DesktopPlatform : IDesktopPlatform, IDisposable
         }
 
         var foreground = GetForegroundWindow();
-        return BuildWindowInfo(handle, zOrder: 0, foregroundHandle: foreground);
+        var zOrder = ComputeWindowZOrder(handle);
+        return BuildWindowInfo(handle, zOrder, foregroundHandle: foreground);
     }
 
     public bool TryGetWindowBounds(nint handle, out IntRect bounds)
@@ -242,6 +232,7 @@ public sealed class Win32DesktopPlatform : IDesktopPlatform, IDisposable
         }
 
         _disposed = true;
+        UnsubscribeSessionSwitchEvent();
         if (OperatingSystem.IsWindows())
         {
             foreach (var hook in _hookHandles)
@@ -267,7 +258,87 @@ public sealed class Win32DesktopPlatform : IDesktopPlatform, IDisposable
         RegisterHook(EventSystemForeground, EventSystemForeground, flags);
         RegisterHook(EventSystemMoveSizeEnd, EventSystemMoveSizeEnd, flags);
         RegisterHook(EventSystemMinimizeStart, EventSystemMinimizeEnd, flags);
+        RegisterHook(EventSystemDesktopSwitch, EventSystemDesktopSwitch, flags);
         RegisterHook(EventObjectCreate, EventObjectHide, flags);
+    }
+
+    private void TrySubscribeSessionSwitchEvent()
+    {
+        try
+        {
+            var systemEventsType = Type.GetType("Microsoft.Win32.SystemEvents, Microsoft.Win32.SystemEvents");
+            var sessionSwitchEvent = systemEventsType?.GetEvent("SessionSwitch", BindingFlags.Public | BindingFlags.Static);
+            var handlerType = sessionSwitchEvent?.EventHandlerType;
+            var handlerMethod = typeof(Win32DesktopPlatform).GetMethod(
+                nameof(OnSystemEventsSessionSwitch),
+                BindingFlags.Instance | BindingFlags.NonPublic);
+
+            if (sessionSwitchEvent is null || handlerType is null || handlerMethod is null)
+            {
+                return;
+            }
+
+            var handler = Delegate.CreateDelegate(handlerType, this, handlerMethod, throwOnBindFailure: false);
+            if (handler is null)
+            {
+                return;
+            }
+
+            sessionSwitchEvent.AddEventHandler(null, handler);
+            _sessionSwitchEvent = sessionSwitchEvent;
+            _sessionSwitchDelegate = handler;
+        }
+        catch (Exception)
+        {
+            // Graceful fallback: EVENT_SYSTEM_DESKTOPSWITCH WinEvent hook still tracks lock/unlock.
+        }
+    }
+
+    private void UnsubscribeSessionSwitchEvent()
+    {
+        if (_sessionSwitchEvent is null || _sessionSwitchDelegate is null)
+        {
+            return;
+        }
+
+        try
+        {
+            _sessionSwitchEvent.RemoveEventHandler(null, _sessionSwitchDelegate);
+        }
+        catch (Exception)
+        {
+            // Ignore shutdown errors from optional SystemEvents assembly.
+        }
+        finally
+        {
+            _sessionSwitchEvent = null;
+            _sessionSwitchDelegate = null;
+        }
+    }
+
+    private void OnSystemEventsSessionSwitch(object? sender, EventArgs args)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        var reasonName = args.GetType().GetProperty("Reason")?.GetValue(args)?.ToString();
+        bool? locked = reasonName switch
+        {
+            "SessionLock" => true,
+            "SessionUnlock" => false,
+            _ => null,
+        };
+
+        if (locked is not null && locked.Value != _lastSessionLocked)
+        {
+            _lastSessionLocked = locked.Value;
+            _pendingEvents.Enqueue(new DesktopWindowEvent(
+                DesktopWindowEventKind.SessionLockChanged,
+                0,
+                DateTimeOffset.UtcNow));
+        }
     }
 
     private void RegisterHook(uint eventMin, uint eventMax, uint flags)
@@ -288,7 +359,27 @@ public sealed class Win32DesktopPlatform : IDesktopPlatform, IDisposable
         uint dwEventThread,
         uint dwmsEventTime)
     {
-        if (_disposed || idObject != ObjIdWindow || idChild != 0 || hwnd == 0 || hwnd == _petWindowHandle)
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (eventType == EventSystemDesktopSwitch)
+        {
+            var locked = QuerySessionLocked();
+            if (locked != _lastSessionLocked)
+            {
+                _lastSessionLocked = locked;
+                _pendingEvents.Enqueue(new DesktopWindowEvent(
+                    DesktopWindowEventKind.SessionLockChanged,
+                    0,
+                    DateTimeOffset.UtcNow));
+            }
+
+            return;
+        }
+
+        if (idObject != ObjIdWindow || idChild != 0 || hwnd == 0 || hwnd == _petWindowHandle)
         {
             return;
         }
@@ -361,10 +452,14 @@ public sealed class Win32DesktopPlatform : IDesktopPlatform, IDisposable
         EnumWindows(
             (nint hwnd, nint _) =>
             {
-                var info = BuildWindowInfo(hwnd, zOrder++, foreground);
+                var info = BuildWindowInfo(hwnd, zOrder, foreground);
                 if (info is not null)
                 {
                     windows.Add(info);
+                    if (info.IsVisible && !info.IsMinimized)
+                    {
+                        zOrder++;
+                    }
                 }
 
                 return true;
@@ -372,6 +467,24 @@ public sealed class Win32DesktopPlatform : IDesktopPlatform, IDisposable
             0);
 
         return windows;
+    }
+
+    private static int ComputeWindowZOrder(nint hwnd)
+    {
+        var zOrder = 0;
+        var current = GetWindow(hwnd, GwHwndPrev);
+        var steps = 0;
+        while (current != 0 && steps++ < MaxZOrderWalkSteps)
+        {
+            if (IsWindowVisible(current) && !IsIconic(current))
+            {
+                zOrder++;
+            }
+
+            current = GetWindow(current, GwHwndPrev);
+        }
+
+        return zOrder;
     }
 
     private DesktopWindowInfo? BuildWindowInfo(nint hwnd, int zOrder, nint foregroundHandle)
@@ -580,6 +693,9 @@ public sealed class Win32DesktopPlatform : IDesktopPlatform, IDisposable
 
     [DllImport("user32.dll")]
     private static extern nint GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern nint GetWindow(nint hWnd, uint uCmd);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

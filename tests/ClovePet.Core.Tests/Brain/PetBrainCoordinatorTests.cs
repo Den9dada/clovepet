@@ -179,6 +179,44 @@ public sealed class PetBrainCoordinatorTests
         Assert.Equal(0, harness.Brain.CallCount);
     }
 
+    [Fact]
+    public async Task TickAsync_SwitchingToFocusWhileAttachedToWindow_ClearsAttachmentStopsPollingAndEmitsSleepingIntent()
+    {
+        var window = new DesktopWindowInfo(303, "Notes", "notepad", new IntRect(400, 500, 400, 300), 1, false, IsForeground: false, false);
+        var brain = new ScriptedBrain(BrainIntent.StayIdle());
+        await using var harness = await TestHarness.CreateAsync(
+            brain,
+            decisionInterval: TimeSpan.FromSeconds(1));
+
+        harness.Platform.UpsertWindow(window, DesktopWindowEventKind.Created);
+        harness.Locomotion.TeleportTo(new IntPoint(500, 500));
+        harness.Locomotion.Step(1.0 / 60.0, harness.SnapshotService.CurrentSnapshot);
+        harness.SnapshotService.AttachedWindowHandle = harness.Locomotion.AttachedWindowHandle;
+
+        Assert.Equal((nint)303, harness.SnapshotService.AttachedWindowHandle);
+
+        // Switch to Focus mode while attached to the window.
+        harness.Runtime.SetAutonomyMode(AutonomyMode.Focus);
+        await harness.Coordinator.TickAsync(TimeSpan.FromMilliseconds(50));
+
+        // Attachment must be cleared immediately and sleeping intent emitted.
+        Assert.Null(harness.SnapshotService.AttachedWindowHandle);
+        Assert.Equal(AvatarPose.Sleep, harness.Coordinator.CurrentAvatarIntent.Pose);
+        Assert.Equal(AvatarExpression.Sleepy, harness.Coordinator.CurrentAvatarIntent.Expression);
+
+        // Subsequent ticks must perform zero 12.5 Hz attached-window polling.
+        harness.Platform.ResetCallCounts();
+        for (var i = 0; i < 20; i++)
+        {
+            harness.SnapshotService.Tick(TimeSpan.FromMilliseconds(100));
+            await harness.Coordinator.TickAsync(TimeSpan.FromMilliseconds(100));
+        }
+
+        Assert.Equal(0, harness.Platform.TryGetWindowBoundsCallCount);
+        Assert.Equal(0, harness.Platform.GetSnapshotCallCount);
+        Assert.Equal(PowerTier.Sleep, harness.PowerGovernor.CurrentTier);
+    }
+
     private sealed class ScriptedBrain : IPetBrain
     {
         private readonly Queue<BrainIntent> _intents;

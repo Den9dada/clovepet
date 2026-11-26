@@ -1,6 +1,8 @@
+using System.Globalization;
 using ClovePet.Core.Domain;
 using ClovePet.Core.Ipc;
 using ClovePet.Core.Persistence;
+using ClovePet.Core.Platform;
 
 namespace ClovePet.Core.Shell;
 
@@ -117,6 +119,9 @@ public sealed class PetRuntimeController : IAsyncDisposable
         StateChanged?.Invoke();
     }
 
+    public IReadOnlyDictionary<string, bool> GetSkillPermissionsSnapshot() =>
+        new Dictionary<string, bool>(_skillPermissions, StringComparer.Ordinal);
+
     public void UpdateVitality(VitalityState state)
     {
         ArgumentNullException.ThrowIfNull(state);
@@ -149,6 +154,22 @@ public sealed class PetRuntimeController : IAsyncDisposable
     {
         var visibilityText = IsPetVisible ? "Visible" : "Hidden";
         return $"{visibilityText} | Mode: {AutonomyMode} | Scale: {PixelScale}x";
+    }
+
+    public string GetStatusSummary(PowerTier powerTier, double? fps = null, double? workingSetMb = null)
+    {
+        var summary = $"{GetStatusSummary()} | Tier: {powerTier}";
+        if (fps is { } currentFps)
+        {
+            summary += string.Create(CultureInfo.InvariantCulture, $" | {Math.Round(currentFps):0} FPS");
+        }
+
+        if (workingSetMb is { } ramMb)
+        {
+            summary += string.Create(CultureInfo.InvariantCulture, $" | {ramMb:0.0} MB");
+        }
+
+        return summary;
     }
 
     public Task FlushAsync(CancellationToken cancellationToken = default) =>

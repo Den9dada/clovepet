@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using ClovePet.Avatar;
@@ -11,6 +13,7 @@ using ClovePet.Core.Lifecycle;
 using ClovePet.Core.Locomotion;
 using ClovePet.Core.Perception;
 using ClovePet.Core.Persistence;
+using ClovePet.Core.Platform;
 using ClovePet.Core.Power;
 using ClovePet.Core.Shell;
 using ClovePet.Core.Skills;
@@ -162,19 +165,24 @@ public partial class Main : Node2D
                         _shellHost.MoveAnchorTo(_locomotionEngine.AnchorPosition);
                     }
 
-                    var nextIntent = _locomotionEngine.CurrentAvatarIntent;
-                    if (_lastDispatchedIntent != nextIntent)
-                    {
-                        _lastDispatchedIntent = nextIntent;
-                        _shellHost.DispatchIntent(nextIntent);
-                    }
+                    DispatchAvatarIntentIfChanged(_brainCoordinator?.CurrentAvatarIntent ?? _locomotionEngine.CurrentAvatarIntent);
+                }
+            }
+            else
+            {
+                _snapshotService.AttachedWindowHandle = null;
+                if (GetWindow().Visible && _shellHost is not null && _locomotionEngine is not null)
+                {
+                    var sleepIntent = _brainCoordinator?.CurrentAvatarIntent
+                        ?? new AvatarIntent(AvatarPose.Sleep, _locomotionEngine.Facing, AvatarExpression.Sleepy);
+                    DispatchAvatarIntentIfChanged(sleepIntent);
                 }
             }
 
             _powerGovernor?.Update(ResolveEffectiveActivityState(), _snapshotService.CurrentSnapshot);
         }
 
-        if (_avatar is null || _nativeWindowHandle == 0 || !GetWindow().Visible)
+        if (_shellHost is null || _nativeWindowHandle == 0 || !GetWindow().Visible)
         {
             return;
         }
@@ -190,10 +198,18 @@ public partial class Main : Node2D
             return;
         }
 
-        var isOpaque = _shellHost is not null
-            ? _shellHost.IsPointOnPet(cursorScreenPos)
-            : IsCursorOnAvatarFallback(cursorScreenPos);
-        SetClickThrough(!isOpaque);
+        SetClickThrough(!_shellHost.IsPointOnPet(cursorScreenPos));
+    }
+
+    private void DispatchAvatarIntentIfChanged(AvatarIntent nextIntent)
+    {
+        if (_shellHost is null || _lastDispatchedIntent == nextIntent)
+        {
+            return;
+        }
+
+        _lastDispatchedIntent = nextIntent;
+        _shellHost.DispatchIntent(nextIntent);
     }
 
     private bool TryGetCursorScreenPosition(out IntPoint cursorScreenPos)
@@ -208,41 +224,15 @@ public partial class Main : Node2D
         return true;
     }
 
-    private bool IsCursorOnAvatarFallback(IntPoint cursorScreenPos)
-    {
-        if (_avatar is null)
-        {
-            return false;
-        }
-
-        var windowBounds = _desktopPlatform?.GetPetWindowBounds()
-            ?? new IntRect(
-                DisplayServer.WindowGetPosition().X,
-                DisplayServer.WindowGetPosition().Y,
-                DisplayServer.WindowGetSize().X,
-                DisplayServer.WindowGetSize().Y);
-
-        var activeLayout = _shellHost?.Layout ?? _layout;
-        var localPoint = activeLayout.ScreenToLogicalCanvas(windowBounds, cursorScreenPos);
-        return localPoint is not null && _avatar.IsPointOpaque(localPoint.Value);
-    }
-
     private void SetClickThrough(bool shouldClickThrough)
     {
-        if (_lastClickThroughState == shouldClickThrough)
+        if (_lastClickThroughState == shouldClickThrough || _desktopPlatform is null)
         {
             return;
         }
 
         _lastClickThroughState = shouldClickThrough;
-        if (_desktopPlatform is not null)
-        {
-            _desktopPlatform.SetPetWindowClickThrough(shouldClickThrough);
-        }
-        else if (_nativeWindowHandle != 0)
-        {
-            Win32WindowStyles.SetClickThrough(_nativeWindowHandle, shouldClickThrough);
-        }
+        _desktopPlatform.SetPetWindowClickThrough(shouldClickThrough);
     }
 
     public override void _Notification(int what)
@@ -268,6 +258,9 @@ public partial class Main : Node2D
         };
         _trayController.ToggleVisibilityRequested += () => _runtime?.TogglePetVisibility();
         _trayController.AutonomyModeSelected += mode => _runtime?.SetAutonomyMode(mode);
+        _trayController.PixelScaleSelected += scale => _runtime?.SetPixelScale(scale);
+        _trayController.SkillPermissionToggled += (skillId, enabled) => _runtime?.SetSkillPermission(skillId, enabled);
+        _trayController.MenuAboutToPopup += RefreshTrayLiveStats;
         _trayController.ExitRequested += RequestCleanExit;
         AddChild(_trayController);
     }
@@ -338,8 +331,60 @@ public partial class Main : Node2D
             return;
         }
 
-        _trayController.UpdateState(_runtime.IsPetVisible, _runtime.AutonomyMode, _runtime.GetStatusSummary());
+        var powerTier = _powerGovernor?.CurrentTier ?? PowerTier.Idle;
+        _trayController.UpdateState(
+            _runtime.IsPetVisible,
+            _runtime.AutonomyMode,
+            _runtime.PixelScale,
+            _runtime.GetStatusSummary(powerTier));
+        _trayController.UpdateSkills(BuildTraySkillItems());
         UpdatePowerTier();
+    }
+
+    private void RefreshTrayLiveStats()
+    {
+        if (_runtime is null || _trayController is null)
+        {
+            return;
+        }
+
+        var workingSetMb = Process.GetCurrentProcess().WorkingSet64 / (1024.0 * 1024.0);
+        var fps = Engine.GetFramesPerSecond();
+        var powerTier = _powerGovernor?.CurrentTier ?? PowerTier.Idle;
+        _trayController.UpdateStatusText(_runtime.GetStatusSummary(powerTier, fps, workingSetMb));
+        _trayController.UpdateSkills(BuildTraySkillItems());
+    }
+
+    private IReadOnlyList<TraySkillItem> BuildTraySkillItems()
+    {
+        var items = new List<TraySkillItem>();
+        var seenIds = new HashSet<string>(StringComparer.Ordinal);
+
+        if (_skillRegistry is not null)
+        {
+            foreach (var descriptor in _skillRegistry.GetAllSkills())
+            {
+                seenIds.Add(descriptor.Id);
+                items.Add(new TraySkillItem(
+                    descriptor.Id,
+                    descriptor.DisplayName,
+                    _skillRegistry.IsSkillEnabled(descriptor.Id)));
+            }
+        }
+
+        if (_runtime is not null)
+        {
+            foreach (var (skillId, enabled) in _runtime.GetSkillPermissionsSnapshot())
+            {
+                if (seenIds.Add(skillId))
+                {
+                    items.Add(new TraySkillItem(skillId, skillId, enabled));
+                }
+            }
+        }
+
+        items.Sort(static (a, b) => string.Compare(a.DisplayName, b.DisplayName, StringComparison.OrdinalIgnoreCase));
+        return items;
     }
 
     private void ApplyPetVisibility(bool isVisible)
@@ -349,6 +394,10 @@ public partial class Main : Node2D
         if (isVisible)
         {
             BringPetToForeground();
+        }
+        else if (_snapshotService is not null)
+        {
+            _snapshotService.AttachedWindowHandle = null;
         }
 
         UpdatePowerTier();
@@ -446,21 +495,13 @@ public partial class Main : Node2D
 
     private void ApplyPixelScale(int pixelScale)
     {
-        if (_shellHost is not null)
-        {
-            _shellHost.SetPixelScale(pixelScale);
-            _layout = _shellHost.Layout;
-            return;
-        }
-
-        if (_avatar is null)
+        if (_shellHost is null)
         {
             return;
         }
 
-        _layout = _layout.WithPixelScale(pixelScale);
-        _avatar.PixelScale = pixelScale;
-        DisplayServer.WindowSetSize(new Vector2I(_layout.WindowSize.Width, _layout.WindowSize.Height));
+        _shellHost.SetPixelScale(pixelScale);
+        _layout = _shellHost.Layout;
     }
 
     private void OnSkillTriggerRequested(SkillTriggerPayload payload)

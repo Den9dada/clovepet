@@ -13,6 +13,7 @@ namespace ClovePet.Core.Brain;
 public sealed class RoamingPetBrain : IPetBrain
 {
     private const int WorkAreaHorizontalMargin = 64;
+    private const int QuietCornerTolerancePx = 96;
     private const int MinClimbableWindowWidth = 80;
     private const int MinClimbableWindowHeight = 60;
 
@@ -37,9 +38,15 @@ public sealed class RoamingPetBrain : IPetBrain
             return ValueTask.FromResult(BrainIntent.RestOrSleep(AvatarExpression.Sleepy));
         }
 
-        // Quiet mode -> stay quietly near screen corner/work area, never climb any window.
+        // Quiet mode -> walk quietly to the designated screen corner if away, then stay idle/rest; never climb windows.
         if (context.AutonomyMode == AutonomyMode.Quiet)
         {
+            if (TryGetQuietCorner(context.DesktopSnapshot, out var cornerPoint)
+                && Math.Abs(context.PetAnchor.X - cornerPoint.X) > QuietCornerTolerancePx)
+            {
+                return ValueTask.FromResult(BrainIntent.WalkTo(cornerPoint, AvatarExpression.Neutral));
+            }
+
             var quietIntent = context.VitalityState.Energy < 35.0
                 ? BrainIntent.RestOrSleep(AvatarExpression.Sleepy)
                 : BrainIntent.StayIdle(AvatarExpression.Neutral);
@@ -144,5 +151,23 @@ public sealed class RoamingPetBrain : IPetBrain
         var fraction = Math.Clamp(_nextUnitDouble(), 0.0, 1.0);
         var targetX = (int)Math.Round(minX + (fraction * (maxX - minX)));
         return BrainIntent.WalkTo(new IntPoint(targetX, workArea.Bottom));
+    }
+
+    private static bool TryGetQuietCorner(DesktopSnapshot snapshot, out IntPoint cornerPoint)
+    {
+        var primary = snapshot.Monitors.FirstOrDefault(static m => m.IsPrimary)
+            ?? snapshot.Monitors.FirstOrDefault();
+
+        if (primary is null)
+        {
+            cornerPoint = default;
+            return false;
+        }
+
+        var workArea = primary.WorkArea;
+        var margin = Math.Min(WorkAreaHorizontalMargin, workArea.Width / 4);
+        var cornerX = Math.Max(workArea.Left, workArea.Right - margin);
+        cornerPoint = new IntPoint(cornerX, workArea.Bottom);
+        return true;
     }
 }

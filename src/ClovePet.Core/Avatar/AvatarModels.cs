@@ -43,4 +43,5 @@ public sealed record AvatarIntent(
     AvatarFacing Facing,
     AvatarExpression Expression,
     IntPoint? LookTarget = null,
+    string? ActionTrigger = null,
     double SwayDegrees = 0.0);

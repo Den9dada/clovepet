@@ -14,27 +14,10 @@ public sealed class DesktopSurfaceResolver
     {
         ArgumentNullException.ThrowIfNull(snapshot);
 
-        // Prefer half-open [Left, Right) match first so adjacent monitors (e.g., [-1920, 0) and [0, 1920))
-        // transition deterministically at x == 0.
-        foreach (var monitor in snapshot.Monitors)
+        if (TryFindMonitorAtX(snapshot, x, out var monitor))
         {
-            var workArea = monitor.WorkArea;
-            if (x >= workArea.Left && x < workArea.Right)
-            {
-                support = CreateMonitorSupport(monitor);
-                return true;
-            }
-        }
-
-        // Fallback to closed [Left, Right] for the rightmost boundary of a monitor.
-        foreach (var monitor in snapshot.Monitors)
-        {
-            var workArea = monitor.WorkArea;
-            if (x >= workArea.Left && x <= workArea.Right)
-            {
-                support = CreateMonitorSupport(monitor);
-                return true;
-            }
+            support = CreateMonitorSupport(monitor);
+            return true;
         }
 
         support = default!;
@@ -102,25 +85,40 @@ public sealed class DesktopSurfaceResolver
     {
         ArgumentNullException.ThrowIfNull(snapshot);
 
+        if (TryFindMonitorAtX(snapshot, x, out var monitor))
+        {
+            workArea = monitor.WorkArea;
+            return true;
+        }
+
+        workArea = default;
+        return false;
+    }
+
+    private static bool TryFindMonitorAtX(DesktopSnapshot snapshot, double x, out MonitorWorkArea match)
+    {
+        // Prefer half-open [Left, Right) match first so adjacent monitors (e.g., [-1920, 0) and [0, 1920))
+        // transition deterministically at x == 0.
         foreach (var monitor in snapshot.Monitors)
         {
             if (x >= monitor.WorkArea.Left && x < monitor.WorkArea.Right)
             {
-                workArea = monitor.WorkArea;
+                match = monitor;
                 return true;
             }
         }
 
+        // Fallback to closed [Left, Right] for the rightmost boundary of a monitor.
         foreach (var monitor in snapshot.Monitors)
         {
             if (x >= monitor.WorkArea.Left && x <= monitor.WorkArea.Right)
             {
-                workArea = monitor.WorkArea;
+                match = monitor;
                 return true;
             }
         }
 
-        workArea = default;
+        match = default!;
         return false;
     }
 

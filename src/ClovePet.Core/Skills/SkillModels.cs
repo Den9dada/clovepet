@@ -78,6 +78,14 @@ public sealed record SkillExecutionResult(
 }
 
 /// <summary>
+/// Animation-keyframe lifecycle hooks invoked around a Skill's impact execution.
+/// </summary>
+public sealed record SkillAnimationHooks(
+    Func<SkillDescriptor, SkillExecutionContext, CancellationToken, ValueTask>? OnAnimationStartedAsync = null,
+    Func<CancellationToken, ValueTask>? WaitForImpactKeyframeAsync = null,
+    Func<SkillDescriptor, SkillExecutionResult, CancellationToken, ValueTask>? OnFeedbackAsync = null);
+
+/// <summary>
 /// Execution context passed to a Skill, including trigger source, target file paths,
 /// screen coordinates, explicit confirmation state, and animation-keyframe lifecycle hooks.
 /// </summary>
@@ -86,9 +94,7 @@ public sealed record SkillExecutionContext(
     IReadOnlyList<string> FilePaths,
     IntPoint? TriggerScreenPos = null,
     bool UserConfirmed = false,
-    Func<SkillDescriptor, SkillExecutionContext, CancellationToken, ValueTask>? OnAnimationStartedAsync = null,
-    Func<CancellationToken, ValueTask>? WaitForImpactKeyframeAsync = null,
-    Func<SkillDescriptor, SkillExecutionResult, CancellationToken, ValueTask>? OnFeedbackAsync = null,
+    SkillAnimationHooks? AnimationHooks = null,
     CancellationToken CancellationToken = default)
 {
     public static SkillExecutionContext ForUserTrigger(
@@ -96,9 +102,7 @@ public sealed record SkillExecutionContext(
         IReadOnlyList<string>? filePaths = null,
         IntPoint? triggerScreenPos = null,
         bool userConfirmed = true,
-        Func<SkillDescriptor, SkillExecutionContext, CancellationToken, ValueTask>? onAnimationStartedAsync = null,
-        Func<CancellationToken, ValueTask>? waitForImpactKeyframeAsync = null,
-        Func<SkillDescriptor, SkillExecutionResult, CancellationToken, ValueTask>? onFeedbackAsync = null,
+        SkillAnimationHooks? animationHooks = null,
         CancellationToken cancellationToken = default)
     {
         if (triggerSource == SkillTriggerSource.Brain)
@@ -111,9 +115,7 @@ public sealed record SkillExecutionContext(
             FilePaths: filePaths ?? Array.Empty<string>(),
             TriggerScreenPos: triggerScreenPos,
             UserConfirmed: userConfirmed,
-            OnAnimationStartedAsync: onAnimationStartedAsync,
-            WaitForImpactKeyframeAsync: waitForImpactKeyframeAsync,
-            OnFeedbackAsync: onFeedbackAsync,
+            AnimationHooks: animationHooks,
             CancellationToken: cancellationToken);
     }
 
@@ -121,17 +123,13 @@ public sealed record SkillExecutionContext(
         IReadOnlyList<string>? filePaths = null,
         IntPoint? triggerScreenPos = null,
         bool userConfirmed = false,
-        Func<SkillDescriptor, SkillExecutionContext, CancellationToken, ValueTask>? onAnimationStartedAsync = null,
-        Func<CancellationToken, ValueTask>? waitForImpactKeyframeAsync = null,
-        Func<SkillDescriptor, SkillExecutionResult, CancellationToken, ValueTask>? onFeedbackAsync = null,
+        SkillAnimationHooks? animationHooks = null,
         CancellationToken cancellationToken = default) =>
         new(
             TriggerSource: SkillTriggerSource.Brain,
             FilePaths: filePaths ?? Array.Empty<string>(),
             TriggerScreenPos: triggerScreenPos,
             UserConfirmed: userConfirmed,
-            OnAnimationStartedAsync: onAnimationStartedAsync,
-            WaitForImpactKeyframeAsync: waitForImpactKeyframeAsync,
-            OnFeedbackAsync: onFeedbackAsync,
+            AnimationHooks: animationHooks,
             CancellationToken: cancellationToken);
 }

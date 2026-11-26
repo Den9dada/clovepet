@@ -11,12 +11,12 @@ public sealed class FakeAvatarAdapter : IAvatarAdapter
     public FakeAvatarAdapter(PixelAlphaMask mask, IntPoint bottomCenterAnchor)
     {
         _mask = mask;
-        BaseSpriteSize = new IntSize(mask.Width, mask.Height);
+        BaseAvatarSize = new IntSize(mask.Width, mask.Height);
         BottomCenterAnchor = bottomCenterAnchor;
         CurrentIntent = new AvatarIntent(AvatarPose.Idle, AvatarFacing.Right, AvatarExpression.Neutral);
     }
 
-    public IntSize BaseSpriteSize { get; }
+    public IntSize BaseAvatarSize { get; }
 
     public int PixelScale
     {

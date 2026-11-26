@@ -251,7 +251,7 @@ public sealed class PetLocomotionEngineTests
     }
 
     [Fact]
-    public void StandingOnWindow_RidesAlongWhenWindowStaysBeneathPet_AndFallsWhenWindowMovesAway()
+    public void StandingOnWindow_HorizontalDragCarriesGroundedPetSmoothlyWithoutFalling()
     {
         var platform = new FakeDesktopPlatform();
         var window = MakeWindow(0x5001, new IntRect(300, 500, 400, 200), "Draggable");
@@ -264,24 +264,31 @@ public sealed class PetLocomotionEngineTests
         Assert.Equal((nint)0x5001, engine.AttachedWindowHandle);
         Assert.Equal((nint)0x5001, snapshotService.AttachedWindowHandle);
 
-        // Move window while still spanning X=500 (no event emitted -> tracked via attached-window 12.5 Hz sync!)
+        // Drag window both horizontally (+50) and vertically (+40) without emitting an event -> tracked via 12.5 Hz sync.
         platform.UpdateWindowBounds(0x5001, new IntRect(350, 540, 400, 200), emitEvent: false);
         StepFor(engine, snapshotService, 0.15);
 
         Assert.Equal(LocomotionState.Idle, engine.State);
+        Assert.Equal(550, engine.AnchorPosition.X);
         Assert.Equal(540, engine.AnchorPosition.Y);
         Assert.Equal((nint)0x5001, engine.AttachedWindowHandle);
 
-        // Move window horizontally out from under X=500
+        // Drag window far to the right (+550) -> Pet rides along smoothly instead of dropping!
         platform.UpdateWindowBounds(0x5001, new IntRect(900, 540, 400, 200), emitEvent: true);
         engine.Step(FrameDelta, snapshotService.CurrentSnapshot);
-        Assert.Equal(LocomotionState.Fall, engine.State);
-        Assert.Equal((nint)0, engine.AttachedWindowHandle);
 
-        StepFor(engine, snapshotService, 1.5);
         Assert.Equal(LocomotionState.Idle, engine.State);
-        Assert.Equal(1040, engine.AnchorPosition.Y);
-        Assert.Equal((nint)0, engine.AttachedWindowHandle);
+        Assert.Equal(1100, engine.AnchorPosition.X);
+        Assert.Equal(540, engine.AnchorPosition.Y);
+        Assert.Equal((nint)0x5001, engine.AttachedWindowHandle);
+
+        // Drag window horizontally while shrinking width so Pet's shifted X clamps inside [Left, Right].
+        platform.UpdateWindowBounds(0x5001, new IntRect(1000, 540, 120, 200), emitEvent: true);
+        engine.Step(FrameDelta, snapshotService.CurrentSnapshot);
+
+        Assert.Equal(LocomotionState.Idle, engine.State);
+        Assert.InRange(engine.AnchorPosition.X, 1000, 1120);
+        Assert.Equal((nint)0x5001, engine.AttachedWindowHandle);
     }
 
     [Fact]

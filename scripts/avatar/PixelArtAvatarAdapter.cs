@@ -13,19 +13,18 @@ namespace ClovePet.Avatar;
 /// </summary>
 public partial class PixelArtAvatarAdapter : Node2D, IAvatarAdapter
 {
-    private const int SpriteWidth = 64;
-    private const int SpriteHeight = 64;
+    private const int AvatarWidth = 64;
+    private const int AvatarHeight = 64;
 
     private Sprite2D? _sprite;
     private PixelAlphaMask _canvasAlphaMask;
     private int _pixelScale = 2;
     private AvatarIntent _currentIntent = new(AvatarPose.Idle, AvatarFacing.Right, AvatarExpression.Neutral);
     private AvatarIntent? _lastRenderedTextureIntent;
-    private int _lastRenderedPixelScale = -1;
 
     public PixelArtAvatarAdapter()
     {
-        BaseSpriteSize = new IntSize(SpriteWidth, SpriteHeight);
+        BaseAvatarSize = new IntSize(AvatarWidth, AvatarHeight);
         BottomCenterAnchor = TightFitWindowLayout.DefaultBottomCenterAnchor;
         _canvasAlphaMask = new PixelAlphaMask(
             TightFitWindowLayout.DefaultLogicalCanvasSize.Width,
@@ -33,7 +32,7 @@ public partial class PixelArtAvatarAdapter : Node2D, IAvatarAdapter
             new bool[TightFitWindowLayout.DefaultLogicalCanvasSize.Width * TightFitWindowLayout.DefaultLogicalCanvasSize.Height]);
     }
 
-    public IntSize BaseSpriteSize { get; }
+    public IntSize BaseAvatarSize { get; }
 
     public int PixelScale
     {
@@ -63,7 +62,7 @@ public partial class PixelArtAvatarAdapter : Node2D, IAvatarAdapter
     {
         _sprite = new Sprite2D
         {
-            Name = "PixelCatSprite",
+            Name = "PixelCatAvatar",
             Centered = false,
             TextureFilter = TextureFilterEnum.Nearest,
         };
@@ -82,10 +81,18 @@ public partial class PixelArtAvatarAdapter : Node2D, IAvatarAdapter
     public bool IsPointOpaque(IntPoint canvasLocalPoint) =>
         _canvasAlphaMask.IsOpaqueAt(canvasLocalPoint.X, canvasLocalPoint.Y);
 
+    public bool HitTest(IntPoint windowLocalPoint)
+    {
+        var layout = new TightFitWindowLayout(
+            TightFitWindowLayout.DefaultLogicalCanvasSize,
+            BottomCenterAnchor,
+            _pixelScale);
+        return layout.HitTest(_canvasAlphaMask, windowLocalPoint);
+    }
+
     private void RebuildVisual()
     {
         var needsTextureRebuild = _lastRenderedTextureIntent is null
-            || _lastRenderedPixelScale != _pixelScale
             || _lastRenderedTextureIntent.Pose != _currentIntent.Pose
             || _lastRenderedTextureIntent.Facing != _currentIntent.Facing
             || _lastRenderedTextureIntent.Expression != _currentIntent.Expression;
@@ -95,7 +102,6 @@ public partial class PixelArtAvatarAdapter : Node2D, IAvatarAdapter
             var image = RenderPixelCat(_currentIntent);
             UpdateCanvasAlphaMask(image);
             _lastRenderedTextureIntent = _currentIntent;
-            _lastRenderedPixelScale = _pixelScale;
 
             if (_sprite is not null)
             {
@@ -109,53 +115,52 @@ public partial class PixelArtAvatarAdapter : Node2D, IAvatarAdapter
             return;
         }
 
+        var layout = new TightFitWindowLayout(
+            TightFitWindowLayout.DefaultLogicalCanvasSize,
+            BottomCenterAnchor,
+            _pixelScale);
+        var scaledAnchor = layout.ScaledBottomCenterAnchor;
+        var avatarWindowBounds = layout.ComputeAvatarWindowBounds(BaseAvatarSize);
+
         _sprite.Scale = new Vector2(_pixelScale, _pixelScale);
 
-        // Anchor sprite bottom-center to BottomCenterAnchor while pivoting dangling sway around top-center.
-        _sprite.Offset = new Vector2(-SpriteWidth / 2f, 0f);
-        _sprite.Position = new Vector2(
-            BottomCenterAnchor.X,
-            BottomCenterAnchor.Y - (SpriteHeight * _pixelScale));
+        // Anchor bottom-center to (128 * scale, 240 * scale) while pivoting dangling sway around top-center.
+        _sprite.Offset = new Vector2(-AvatarWidth / 2f, 0f);
+        _sprite.Position = new Vector2(scaledAnchor.X, avatarWindowBounds.Top);
         _sprite.RotationDegrees = (float)_currentIntent.SwayDegrees;
     }
 
-    private void UpdateCanvasAlphaMask(Image spriteImage)
+    private void UpdateCanvasAlphaMask(Image avatarImage)
     {
         var canvasWidth = TightFitWindowLayout.DefaultLogicalCanvasSize.Width;
         var canvasHeight = TightFitWindowLayout.DefaultLogicalCanvasSize.Height;
         var mask = new bool[canvasWidth * canvasHeight];
 
-        var drawOriginX = BottomCenterAnchor.X - ((SpriteWidth * _pixelScale) / 2);
-        var drawOriginY = BottomCenterAnchor.Y - (SpriteHeight * _pixelScale);
+        var drawOriginX = BottomCenterAnchor.X - (AvatarWidth / 2);
+        var drawOriginY = BottomCenterAnchor.Y - AvatarHeight;
 
-        for (var sy = 0; sy < SpriteHeight; sy++)
+        for (var sy = 0; sy < AvatarHeight; sy++)
         {
-            for (var sx = 0; sx < SpriteWidth; sx++)
+            var cy = drawOriginY + sy;
+            if (cy < 0 || cy >= canvasHeight)
             {
-                if (spriteImage.GetPixel(sx, sy).A <= 0.1f)
+                continue;
+            }
+
+            for (var sx = 0; sx < AvatarWidth; sx++)
+            {
+                if (avatarImage.GetPixel(sx, sy).A <= 0.1f)
                 {
                     continue;
                 }
 
-                for (var dy = 0; dy < _pixelScale; dy++)
+                var cx = drawOriginX + sx;
+                if (cx < 0 || cx >= canvasWidth)
                 {
-                    var cy = drawOriginY + (sy * _pixelScale) + dy;
-                    if (cy < 0 || cy >= canvasHeight)
-                    {
-                        continue;
-                    }
-
-                    for (var dx = 0; dx < _pixelScale; dx++)
-                    {
-                        var cx = drawOriginX + (sx * _pixelScale) + dx;
-                        if (cx < 0 || cx >= canvasWidth)
-                        {
-                            continue;
-                        }
-
-                        mask[(cy * canvasWidth) + cx] = true;
-                    }
+                    continue;
                 }
+
+                mask[(cy * canvasWidth) + cx] = true;
             }
         }
 
@@ -164,7 +169,7 @@ public partial class PixelArtAvatarAdapter : Node2D, IAvatarAdapter
 
     private static Image RenderPixelCat(AvatarIntent intent)
     {
-        var img = Image.CreateEmpty(SpriteWidth, SpriteHeight, false, Image.Format.Rgba8);
+        var img = Image.CreateEmpty(AvatarWidth, AvatarHeight, false, Image.Format.Rgba8);
         img.Fill(new Color(0, 0, 0, 0));
 
         var outline = new Color(0.16f, 0.14f, 0.18f, 1f);
@@ -281,14 +286,14 @@ public partial class PixelArtAvatarAdapter : Node2D, IAvatarAdapter
     {
         for (var py = y; py < y + height; py++)
         {
-            if (py < 0 || py >= SpriteHeight)
+            if (py < 0 || py >= AvatarHeight)
             {
                 continue;
             }
 
             for (var px = x; px < x + width; px++)
             {
-                if (px < 0 || px >= SpriteWidth)
+                if (px < 0 || px >= AvatarWidth)
                 {
                     continue;
                 }
