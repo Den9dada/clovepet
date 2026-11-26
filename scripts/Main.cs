@@ -1,7 +1,9 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using ClovePet.Avatar;
 using ClovePet.Core.Avatar;
+using ClovePet.Core.Brain;
 using ClovePet.Core.Domain;
 using ClovePet.Core.Geometry;
 using ClovePet.Core.Ipc;
@@ -11,6 +13,7 @@ using ClovePet.Core.Perception;
 using ClovePet.Core.Persistence;
 using ClovePet.Core.Power;
 using ClovePet.Core.Shell;
+using ClovePet.Core.Skills;
 using ClovePet.Core.Windowing;
 using ClovePet.Platform.Win32;
 using ClovePet.UI;
@@ -36,6 +39,10 @@ public partial class Main : Node2D
     private PowerGovernor? _powerGovernor;
     private PetShellHost? _shellHost;
     private PetLocomotionEngine? _locomotionEngine;
+    private SkillRegistry? _skillRegistry;
+    private IPetBrain? _petBrain;
+    private PetBrainCoordinator? _brainCoordinator;
+    private CancellationTokenSource? _shutdownCts;
     private PixelArtAvatarAdapter? _avatar;
     private TightFitWindowLayout _layout = new(
         TightFitWindowLayout.DefaultLogicalCanvasSize,
@@ -46,6 +53,7 @@ public partial class Main : Node2D
     private AvatarIntent? _lastDispatchedIntent;
     private double _elapsedSeconds;
     private bool _isMouseGrabbing;
+    private bool _isBrainTickRunning;
     private bool _shuttingDown;
 
     public override void _Ready()
@@ -130,7 +138,13 @@ public partial class Main : Node2D
 
         if (_snapshotService is not null)
         {
-            _snapshotService.Tick(TimeSpan.FromSeconds(delta));
+            var elapsed = TimeSpan.FromSeconds(delta);
+            _snapshotService.Tick(elapsed);
+
+            if (_brainCoordinator is not null && !_isBrainTickRunning && !_isMouseGrabbing)
+            {
+                StepBrainCoordinator(elapsed);
+            }
 
             if (_locomotionEngine is not null
                 && GetWindow().Visible
@@ -260,6 +274,7 @@ public partial class Main : Node2D
 
     private void InitializePersistenceAndIpc()
     {
+        _shutdownCts = new CancellationTokenSource();
         _persistenceStore = SqlitePersistenceStore.CreateDefault();
         _runtime = new PetRuntimeController(_persistenceStore);
         _runtime.StateChanged += RefreshTrayState;
@@ -267,6 +282,20 @@ public partial class Main : Node2D
         _runtime.PixelScaleChanged += ApplyPixelScale;
         _runtime.WakeRequested += BringPetToForeground;
         _runtime.SkillTriggerRequested += OnSkillTriggerRequested;
+
+        _skillRegistry = new SkillRegistry(_runtime);
+        _petBrain = new RoamingPetBrain();
+        if (_locomotionEngine is not null && _snapshotService is not null && _powerGovernor is not null)
+        {
+            _brainCoordinator = new PetBrainCoordinator(
+                _petBrain,
+                _locomotionEngine,
+                _snapshotService,
+                _runtime,
+                _powerGovernor,
+                _skillRegistry);
+            _brainCoordinator.Spoke += utterance => GD.Print($"ClovePet: {utterance}");
+        }
 
         _ipcServer = new NamedPipeIpcServer(IpcProtocolConstants.DefaultPipeName);
         _ipcServer.MessageReceived += message =>
@@ -340,7 +369,68 @@ public partial class Main : Node2D
             return PetActivityState.Sleeping;
         }
 
+        if (_brainCoordinator is not null)
+        {
+            return _brainCoordinator.EffectiveActivityState;
+        }
+
         return _locomotionEngine?.ActivityState ?? PetActivityState.Idle;
+    }
+
+    private void StepBrainCoordinator(TimeSpan elapsed)
+    {
+        var coordinator = _brainCoordinator;
+        if (coordinator is null)
+        {
+            return;
+        }
+
+        var ct = _shutdownCts?.Token ?? CancellationToken.None;
+        var tickTask = coordinator.TickAsync(elapsed, ct);
+        if (tickTask.IsCompleted)
+        {
+            // Fast path: zero allocations when Brain/coordinator completes synchronously.
+            if (tickTask.IsFaulted)
+            {
+                try
+                {
+                    tickTask.GetAwaiter().GetResult();
+                }
+                catch (OperationCanceledException)
+                {
+                    // Expected during shutdown.
+                }
+                catch (Exception ex)
+                {
+                    GD.PushWarning($"ClovePet brain tick warning: {ex.Message}");
+                }
+            }
+
+            return;
+        }
+
+        _isBrainTickRunning = true;
+        _ = CompleteBrainTickAsync(tickTask);
+    }
+
+    private async Task CompleteBrainTickAsync(ValueTask tickTask)
+    {
+        try
+        {
+            await tickTask;
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected during shutdown.
+        }
+        catch (Exception ex)
+        {
+            GD.PushWarning($"ClovePet async brain tick warning: {ex.Message}");
+        }
+        finally
+        {
+            _isBrainTickRunning = false;
+        }
     }
 
     private void BringPetToForeground()
@@ -377,6 +467,40 @@ public partial class Main : Node2D
     {
         GD.Print($"ClovePet received SkillTrigger IPC: {payload.SkillId} ({payload.FilePaths.Count} file(s)).");
         BringPetToForeground();
+
+        if (_skillRegistry is null)
+        {
+            return;
+        }
+
+        var context = SkillExecutionContext.ForUserTrigger(
+            SkillTriggerSource.ContextMenu,
+            filePaths: payload.FilePaths,
+            triggerScreenPos: payload.TriggerScreenPos,
+            cancellationToken: _shutdownCts?.Token ?? CancellationToken.None);
+
+        _ = ExecuteSkillTriggerAsync(payload.SkillId, context);
+    }
+
+    private async Task ExecuteSkillTriggerAsync(string skillId, SkillExecutionContext context)
+    {
+        if (_skillRegistry is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var result = await _skillRegistry.ExecuteAsync(skillId, context).ConfigureAwait(false);
+            if (!result.IsSuccess)
+            {
+                GD.PushWarning($"ClovePet Skill '{skillId}' did not execute ({result.Status}): {result.Message}");
+            }
+        }
+        catch (Exception ex)
+        {
+            GD.PushWarning($"ClovePet Skill '{skillId}' dispatch error: {ex.Message}");
+        }
     }
 
     private void RequestCleanExit()
@@ -393,6 +517,14 @@ public partial class Main : Node2D
 
     private void ShutdownServicesSynchronously()
     {
+        _shutdownCts?.Cancel();
+        _shutdownCts?.Dispose();
+        _shutdownCts = null;
+
+        _brainCoordinator = null;
+        _petBrain = null;
+        _skillRegistry = null;
+
         _snapshotService?.Dispose();
         _snapshotService = null;
 
