@@ -14,4 +14,6 @@ public enum LocomotionState
     Lie,
     Jump,
     Fall,
+    Grabbed,
+    Thrown,
 }

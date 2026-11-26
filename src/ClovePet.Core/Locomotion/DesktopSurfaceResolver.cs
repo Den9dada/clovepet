@@ -1,3 +1,4 @@
+using ClovePet.Core.Geometry;
 using ClovePet.Core.Perception;
 using ClovePet.Core.Platform;
 
@@ -67,6 +68,60 @@ public sealed class DesktopSurfaceResolver
         }
 
         return true;
+    }
+
+    public bool TryGetVirtualDesktopBounds(DesktopSnapshot snapshot, out IntRect bounds)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+
+        if (snapshot.Monitors.Count == 0)
+        {
+            bounds = default;
+            return false;
+        }
+
+        var minX = int.MaxValue;
+        var minY = int.MaxValue;
+        var maxX = int.MinValue;
+        var maxY = int.MinValue;
+
+        foreach (var monitor in snapshot.Monitors)
+        {
+            var area = monitor.WorkArea;
+            if (area.Left < minX) minX = area.Left;
+            if (area.Top < minY) minY = area.Top;
+            if (area.Right > maxX) maxX = area.Right;
+            if (area.Bottom > maxY) maxY = area.Bottom;
+        }
+
+        bounds = new IntRect(minX, minY, maxX - minX, maxY - minY);
+        return true;
+    }
+
+    public bool TryGetMonitorWorkAreaAtX(DesktopSnapshot snapshot, double x, out IntRect workArea)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+
+        foreach (var monitor in snapshot.Monitors)
+        {
+            if (x >= monitor.WorkArea.Left && x < monitor.WorkArea.Right)
+            {
+                workArea = monitor.WorkArea;
+                return true;
+            }
+        }
+
+        foreach (var monitor in snapshot.Monitors)
+        {
+            if (x >= monitor.WorkArea.Left && x <= monitor.WorkArea.Right)
+            {
+                workArea = monitor.WorkArea;
+                return true;
+            }
+        }
+
+        workArea = default;
+        return false;
     }
 
     public bool TryFindWindowTopByHandle(DesktopSnapshot snapshot, nint windowHandle, out SurfaceSupport support)
