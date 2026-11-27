@@ -1,0 +1,10 @@
+[gd_scene format=3 uid="uid://duq37n3mm20tg"]
+
+[ext_resource type="Script" uid="uid://d0qnbv0w0inog" path="res://scripts/Main.cs" id="1_main"]
+[ext_resource type="Script" uid="uid://ca8e2djwsioen" path="res://scripts/avatar/PixelArtAvatarAdapter.cs" id="2_avatar"]
+
+[node name="Main" type="Node2D" unique_id=1149564798]
+script = ExtResource("1_main")
+
+[node name="PixelArtAvatar" type="Node2D" parent="." unique_id=2108730185]
+script = ExtResource("2_avatar")
