@@ -205,10 +205,35 @@ public sealed class Win32DesktopPlatform : IDesktopPlatform, IDisposable
         return new IntRect(pos.X, pos.Y, size.X, size.Y);
     }
 
+    private bool _embeddedWarningLogged;
+
     public void SetPetWindowBounds(IntRect bounds)
     {
-        DisplayServer.WindowSetPosition(new Vector2I(bounds.X, bounds.Y));
-        DisplayServer.WindowSetSize(new Vector2I(bounds.Width, bounds.Height));
+        if (Engine.IsEmbeddedInEditor())
+        {
+            if (!_embeddedWarningLogged)
+            {
+                _embeddedWarningLogged = true;
+                GD.PushWarning(
+                    "ClovePet is running inside Godot's Embedded Game Window, which disables transparency, " +
+                    "borderless placement, and OS window movement. Disable 'Embed Game on Next Play' in " +
+                    "the Game panel menu (⋮) to run ClovePet as a floating desktop pet.");
+            }
+
+            return;
+        }
+
+        var currentPos = DisplayServer.WindowGetPosition();
+        if (currentPos.X != bounds.X || currentPos.Y != bounds.Y)
+        {
+            DisplayServer.WindowSetPosition(new Vector2I(bounds.X, bounds.Y));
+        }
+
+        var currentSize = DisplayServer.WindowGetSize();
+        if (currentSize.X != bounds.Width || currentSize.Y != bounds.Height)
+        {
+            DisplayServer.WindowSetSize(new Vector2I(bounds.Width, bounds.Height));
+        }
     }
 
     public void SetPetWindowClickThrough(bool clickThrough)
