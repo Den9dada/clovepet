@@ -216,9 +216,14 @@ public partial class SystemTrayController : Node
 
     private void OnTrayIconPressed(long mouseButton, Vector2I mousePosition)
     {
-        if ((MouseButton)mouseButton == MouseButton.Left)
+        var button = (MouseButton)mouseButton;
+        if (button == MouseButton.Left)
         {
             ToggleVisibilityRequested?.Invoke();
+        }
+        else if (button == MouseButton.Right)
+        {
+            MenuAboutToPopup?.Invoke();
         }
     }
 

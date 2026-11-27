@@ -55,6 +55,11 @@ public partial class Main : Node2D
     private bool? _lastClickThroughState;
     private AvatarIntent? _lastDispatchedIntent;
     private double _elapsedSeconds;
+    private double _trayStatsRefreshAccumulator;
+    private TimeSpan _lastCpuTotalTime = Process.GetCurrentProcess().TotalProcessorTime;
+    private double _lastCpuSampleWallSeconds;
+    private double _lastSampledCpuPercent;
+    private PowerTier? _lastDisplayedPowerTier;
     private bool _isMouseGrabbing;
     private bool _isBrainTickRunning;
     private bool _shuttingDown;
@@ -180,6 +185,16 @@ public partial class Main : Node2D
             }
 
             _powerGovernor?.Update(ResolveEffectiveActivityState(), _snapshotService.CurrentSnapshot);
+
+            var currentTier = _powerGovernor?.CurrentTier ?? PowerTier.Idle;
+            _trayStatsRefreshAccumulator += delta;
+            var tierChanged = _lastDisplayedPowerTier != currentTier;
+            if (tierChanged || (currentTier != PowerTier.Sleep && _trayStatsRefreshAccumulator >= 3.0))
+            {
+                _trayStatsRefreshAccumulator = 0;
+                _lastDisplayedPowerTier = currentTier;
+                RefreshTrayStatusOnly();
+            }
         }
 
         if (_shellHost is null || _nativeWindowHandle == 0 || !GetWindow().Visible)
@@ -342,14 +357,24 @@ public partial class Main : Node2D
             return;
         }
 
-        var powerTier = _powerGovernor?.CurrentTier ?? PowerTier.Idle;
+        UpdatePowerTier();
+        var summary = BuildLiveStatusSummary();
         _trayController.UpdateState(
             _runtime.IsPetVisible,
             _runtime.AutonomyMode,
             _runtime.PixelScale,
-            _runtime.GetStatusSummary(powerTier));
+            summary);
         _trayController.UpdateSkills(BuildTraySkillItems());
-        UpdatePowerTier();
+    }
+
+    private void RefreshTrayStatusOnly()
+    {
+        if (_runtime is null || _trayController is null)
+        {
+            return;
+        }
+
+        _trayController.UpdateStatusText(BuildLiveStatusSummary());
     }
 
     private void RefreshTrayLiveStats()
@@ -359,11 +384,35 @@ public partial class Main : Node2D
             return;
         }
 
-        var workingSetMb = Process.GetCurrentProcess().WorkingSet64 / (1024.0 * 1024.0);
-        var fps = Engine.GetFramesPerSecond();
-        var powerTier = _powerGovernor?.CurrentTier ?? PowerTier.Idle;
-        _trayController.UpdateStatusText(_runtime.GetStatusSummary(powerTier, fps, workingSetMb));
+        _trayController.UpdateStatusText(BuildLiveStatusSummary());
         _trayController.UpdateSkills(BuildTraySkillItems());
+    }
+
+    private string BuildLiveStatusSummary()
+    {
+        var powerTier = _powerGovernor?.CurrentTier ?? PowerTier.Idle;
+        var fps = Engine.GetFramesPerSecond();
+        var process = Process.GetCurrentProcess();
+        var workingSetMb = process.WorkingSet64 / (1024.0 * 1024.0);
+        var cpuPercent = SampleCpuPercent(process);
+        _lastDisplayedPowerTier = powerTier;
+        return _runtime!.GetStatusSummary(powerTier, fps, workingSetMb, cpuPercent);
+    }
+
+    private double SampleCpuPercent(Process process)
+    {
+        var wallDelta = _elapsedSeconds - _lastCpuSampleWallSeconds;
+        if (wallDelta >= 0.5)
+        {
+            var currentCpu = process.TotalProcessorTime;
+            var cpuDeltaSeconds = (currentCpu - _lastCpuTotalTime).TotalSeconds;
+            var cores = Math.Max(1, System.Environment.ProcessorCount);
+            _lastSampledCpuPercent = Math.Clamp((cpuDeltaSeconds / (wallDelta * cores)) * 100.0, 0.0, 100.0);
+            _lastCpuTotalTime = currentCpu;
+            _lastCpuSampleWallSeconds = _elapsedSeconds;
+        }
+
+        return _lastSampledCpuPercent;
     }
 
     private IReadOnlyList<TraySkillItem> BuildTraySkillItems()

@@ -156,12 +156,21 @@ public sealed class PetRuntimeController : IAsyncDisposable
         return $"{visibilityText} | Mode: {AutonomyMode} | Scale: {PixelScale}x";
     }
 
-    public string GetStatusSummary(PowerTier powerTier, double? fps = null, double? workingSetMb = null)
+    public string GetStatusSummary(
+        PowerTier powerTier,
+        double? fps = null,
+        double? workingSetMb = null,
+        double? cpuPercent = null)
     {
         var summary = $"{GetStatusSummary()} | Tier: {powerTier}";
         if (fps is { } currentFps)
         {
             summary += string.Create(CultureInfo.InvariantCulture, $" | {Math.Round(currentFps):0} FPS");
+        }
+
+        if (cpuPercent is { } cpu)
+        {
+            summary += string.Create(CultureInfo.InvariantCulture, $" | CPU {cpu:0.0}%");
         }
 
         if (workingSetMb is { } ramMb)
