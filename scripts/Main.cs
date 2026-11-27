@@ -270,11 +270,11 @@ public partial class Main : Node2D
         _shutdownCts = new CancellationTokenSource();
         _persistenceStore = SqlitePersistenceStore.CreateDefault();
         _runtime = new PetRuntimeController(_persistenceStore);
-        _runtime.StateChanged += RefreshTrayState;
-        _runtime.PetVisibilityChanged += ApplyPetVisibility;
-        _runtime.PixelScaleChanged += ApplyPixelScale;
-        _runtime.WakeRequested += BringPetToForeground;
-        _runtime.SkillTriggerRequested += OnSkillTriggerRequested;
+        _runtime.StateChanged += () => RunOnMainThread(RefreshTrayState);
+        _runtime.PetVisibilityChanged += visible => RunOnMainThread(() => ApplyPetVisibility(visible));
+        _runtime.PixelScaleChanged += scale => RunOnMainThread(() => ApplyPixelScale(scale));
+        _runtime.WakeRequested += () => RunOnMainThread(BringPetToForeground);
+        _runtime.SkillTriggerRequested += payload => RunOnMainThread(() => OnSkillTriggerRequested(payload));
 
         _skillRegistry = new SkillRegistry(_runtime);
         _petBrain = new RoamingPetBrain();
@@ -322,6 +322,17 @@ public partial class Main : Node2D
                 GD.PushError($"ClovePet persistence initialization failed: {ex.Message}");
             }
         });
+    }
+
+    private static void RunOnMainThread(Action action)
+    {
+        if (OS.GetThreadCallerId() == OS.GetMainThreadId())
+        {
+            action();
+            return;
+        }
+
+        Callable.From(action).CallDeferred();
     }
 
     private void RefreshTrayState()
